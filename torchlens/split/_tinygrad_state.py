@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import sys
 import weakref
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -414,3 +415,187 @@ def build_tinygrad_blueprint(
         )
 
     return graph._segment_blueprint(("tinygrad", is_suffix, node_ids, retained), _compile)
+
+
+def realize_tinygrad_boundary_tensors(
+    backend: Any,
+    boundary_tensors: dict[str, Any],
+    *,
+    detach_boundary: bool,
+) -> dict[str, Any]:
+    """Batch-realize and detach tinygrad boundary tensors for segment handoff."""
+
+    if not detach_boundary:
+        return boundary_tensors
+    from tinygrad import Tensor
+
+    detached_map: dict[str, Any] = {}
+    batch: list[Any] = []
+    fallback_keys: list[str] = []
+    for key, value in boundary_tensors.items():
+        if not backend.is_tensor(value):
+            detached_map[key] = value
+            continue
+        if not (hasattr(value, "detach") and hasattr(value, "clone")):
+            fallback_keys.append(key)
+            continue
+        try:
+            cloned = value.detach().clone()
+        except (NotImplementedError, RuntimeError):
+            fallback_keys.append(key)
+        else:
+            detached_map[key] = cloned
+            batch.append(cloned)
+    if batch:
+        try:
+            Tensor.realize(*batch)
+        except (NotImplementedError, RuntimeError):
+            return {
+                key: backend._realized_copy(value) if backend.is_tensor(value) else value
+                for key, value in boundary_tensors.items()
+            }
+    for key in fallback_keys:
+        detached_map[key] = backend._realized_copy(boundary_tensors[key])
+    return detached_map
+
+
+def _collect_tinygrad_leaves(backend: Any, value: Any, out: list[Any]) -> None:
+    """Collect tinygrad Tensor leaves from an arbitrarily nested output container."""
+
+    if backend.is_tensor(value):
+        out.append(value)
+    elif isinstance(value, (tuple, list)):
+        for item in value:
+            _collect_tinygrad_leaves(backend, item, out)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _collect_tinygrad_leaves(backend, item, out)
+
+
+def realize_tinygrad_output_tree(backend: Any, output: Any) -> Any:
+    """Batch-realize all tinygrad Tensor leaves in a segment output container."""
+
+    from tinygrad import Tensor
+
+    leaves: list[Any] = []
+    _collect_tinygrad_leaves(backend, output, leaves)
+    if leaves:
+        Tensor.realize(*leaves)
+    return output
+
+
+def rewrite_tinygrad_uop_device(
+    uop: Any,
+    target_device: str | None,
+    memo: dict[int, Any] | None = None,
+    *,
+    device_op: Any = None,
+) -> Any:
+    """Rewrite captured DEVICE leaves, visiting each shared UOp once."""
+
+    if target_device is None or not hasattr(uop, "replace"):
+        return uop
+    if device_op is None:
+        from tinygrad.uop.ops import Ops
+
+        device_op = Ops.DEVICE
+
+    rewritten = {} if memo is None else memo
+    stack = [(uop, False)]
+    while stack:
+        node, expanded = stack.pop()
+        key = id(node)
+        if key in rewritten:
+            continue
+        if not hasattr(node, "replace"):
+            rewritten[key] = node
+            continue
+        if getattr(node, "op", None) is device_op:
+            result = (
+                node
+                if getattr(node, "arg", None) == target_device
+                else node.replace(arg=target_device)
+            )
+        else:
+            src = tuple(getattr(node, "src", ()) or ())
+            if not expanded and src:
+                stack.append((node, True))
+                stack.extend((child, False) for child in reversed(src))
+                continue
+            rewritten_src = tuple(rewritten[id(child)] for child in src)
+            result = (
+                node
+                if all(child is source for child, source in zip(rewritten_src, src, strict=True))
+                else node.replace(src=rewritten_src)
+            )
+        rewritten[key] = result
+        rewritten[id(result)] = result
+    return rewritten[id(uop)]
+
+
+def get_or_create_tinygrad_src_cache(
+    cache: OrderedDict[tuple[int | None, str | None], dict[str, tuple[Any, ...]]],
+    key: tuple[int | None, str | None],
+    *,
+    max_entries: int = 8,
+) -> dict[str, tuple[Any, ...]]:
+    """Return a bounded per-(batch, device) UOp ``src`` template map."""
+
+    entry = cache.get(key)
+    if entry is not None:
+        cache.move_to_end(key)
+        return entry
+    entry = {}
+    cache[key] = entry
+    if len(cache) > max_entries:
+        cache.popitem(last=False)
+    return entry
+
+
+def flatten_tinygrad_tensor_leaves(value: Any, tensor_type: type[Any]) -> list[Any]:
+    """Collect tinygrad tensor leaves in deterministic traversal order."""
+
+    if isinstance(value, tensor_type):
+        return [value]
+    if isinstance(value, dict):
+        leaves: list[Any] = []
+        for key in sorted(value, key=repr):
+            leaves.extend(flatten_tinygrad_tensor_leaves(value[key], tensor_type))
+        return leaves
+    if isinstance(value, (list, tuple)):
+        leaves = []
+        for item in value:
+            leaves.extend(flatten_tinygrad_tensor_leaves(item, tensor_type))
+        return leaves
+    return []
+
+
+def tinygrad_uop_shape(value: Any) -> tuple[int, ...] | None:
+    """Return a UOp output shape when tinygrad can infer it."""
+
+    try:
+        return tuple(int(dim) for dim in value.shape)
+    except Exception:
+        return None
+
+
+@dataclass(slots=True)
+class TinygradRunState:
+    """Mutable per-invocation replay caches and placement context."""
+
+    overlay: dict[str, Any]
+    preserve_autograd: bool
+    target_device: str | None
+    device_rewrites: dict[int, Any]
+    step_src_map: dict[str, tuple[Any, ...]]
+
+
+def tinygrad_nested_close(left: Any, right: Any, *, atol: float, rtol: float) -> bool:
+    """Return whether nested scalar payloads are numerically close."""
+
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            tinygrad_nested_close(l_item, r_item, atol=atol, rtol=rtol)
+            for l_item, r_item in zip(left, right, strict=True)
+        )
+    return abs(float(left) - float(right)) <= atol + rtol * abs(float(right))

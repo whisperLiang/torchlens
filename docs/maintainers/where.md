@@ -5,7 +5,7 @@ renaming a module and commit the result. Each row is a module's first docstring 
 so a wrong row is fixed in the module's docstring, not here. The index follows the tree:
 a package move shows up on the next run with no edit to the generator.
 
-93 packages, 1979 modules, 772345 lines, 0 modules without a docstring.
+93 packages, 1979 modules, 772641 lines, 0 modules without a docstring.
 
 ## Packages
 
@@ -63,7 +63,7 @@ a package move shows up on the next run with no edit to the generator.
 | `torchlens.backends.mlx` | MLX backend for TorchLens. | 26 | 9228 |
 | `torchlens.backends.paddle` | Paddle backend. | 25 | 9247 |
 | `torchlens.backends.tf` | TensorFlow backend exports. | 30 | 11551 |
-| `torchlens.backends.tinygrad` | tinygrad backend. | 24 | 7553 |
+| `torchlens.backends.tinygrad` | tinygrad backend. | 24 | 7533 |
 | `torchlens.backends.torch` | Torch backend implementation package for TorchLens capture. | 140 | 59798 |
 | `torchlens.bridge` | External-tool bridge namespace. | 28 | 8876 |
 | `torchlens.bridge.lit` | LIT (Google PAIR Language Interpretability Tool) bridge. | 6 | 2741 |
@@ -95,8 +95,8 @@ a package move shows up on the next run with no edit to the generator.
 | `torchlens.repgeom` | Representation-geometry helpers (RDMs, MDS, Procrustes, CKA inputs) that need only NumPy, Torch and PIL. | 9 | 4057 |
 | `torchlens.report` | Reports that describe a completed trace: summary, cost, profile, FLOPs and health. | 39 | 14678 |
 | `torchlens.report._notebook` | Extras-gated notebook namespace with no public objects yet. | 11 | 2236 |
-| `torchlens.split` | Backend-neutral split replay runtime. | 47 | 17398 |
-| `torchlens.split.adapters` | Split backend adapter resolution. | 15 | 6732 |
+| `torchlens.split` | Backend-neutral split replay runtime. | 47 | 17815 |
+| `torchlens.split.adapters` | Split backend adapter resolution. | 15 | 6631 |
 | `torchlens.split.optimizers` | Device-independent optimizer state migration and native adapter registration. | 6 | 1849 |
 | `torchlens.stats` | Streaming statistics for aggregating outputs over a dataloader: stat kernels, per-unit quantiles and top-k, and save/load of fitted accum... | 18 | 7246 |
 | `torchlens.trackers` | Experiment-tracker integration: one watch engine produces tensor-free statistics records, and sinks (TensorBoard, Weights & Biases, JSONL... | 15 | 5231 |
@@ -1593,7 +1593,7 @@ TensorFlow backend exports. (30 modules, 11551 lines)
 
 ### `torchlens.backends.tinygrad`
 
-tinygrad backend. (24 modules, 7553 lines)
+tinygrad backend. (24 modules, 7533 lines)
 
 | Module | What it holds | Lines |
 | --- | --- | ---: |
@@ -1619,7 +1619,7 @@ tinygrad backend. (24 modules, 7553 lines)
 | `_source_lines` | User source lines for the ops of a tinygrad capture. | 191 |
 | `_uop_graph` | UOp-graph walks the tinygrad capture records ops from. | 387 |
 | `_value_edits` | Edit conditions that read predicate contexts, matched on a tinygrad capture. | 67 |
-| `backend` | UOp-snapshot tinygrad backend. | 2852 |
+| `backend` | UOp-snapshot tinygrad backend. | 2832 |
 | `capabilities` | Registry-backed capability exports for the tinygrad backend. | 38 |
 
 ### `torchlens.backends.torch`
@@ -2448,7 +2448,7 @@ Extras-gated notebook namespace with no public objects yet. (11 modules, 2236 li
 
 ### `torchlens.split`
 
-Backend-neutral split replay runtime. (47 modules, 17398 lines)
+Backend-neutral split replay runtime. (47 modules, 17815 lines)
 
 | Module | What it holds | Lines |
 | --- | --- | ---: |
@@ -2468,11 +2468,11 @@ Backend-neutral split replay runtime. (47 modules, 17398 lines)
 | `_shape_witnesses` | Pure finite-witness axis evidence shared by batch shape compilation. | 94 |
 | `_state_snapshot` | Shared reachable Python-state snapshots for native split probe transactions. | 161 |
 | `_tf_capture` | Scoped TensorFlow lowering for batch-polymorphic split captures. | 115 |
-| `_tinygrad_state` | Isolate model-owned tinygrad state during split's internal forwards. | 416 |
+| `_tinygrad_state` | Isolate model-owned tinygrad state during split's internal forwards. | 601 |
 | `_torch_buffer_state` | Certified mutable buffer operands and publication after device transport. | 74 |
 | `_torch_compact` | Detach Torch split execution data from value-retaining capture products. | 331 |
 | `_torch_liveness` | Last-use schedules for generated-eager Torch split segments. | 140 |
-| `_torch_rng_replay` | Preserve native generator/device semantics for placed stochastic Torch calls. | 152 |
+| `_torch_rng_replay` | Preserve native generator/device semantics for placed stochastic Torch calls. | 384 |
 | `api` | Native Split Runtime construction API. | 224 |
 | `batch_probe` | Empirical batch validation, deliberately distinct from universal proof. | 54 |
 | `batching` | Canonical-batch capture and batch-axis helpers. | 523 |
@@ -2502,7 +2502,7 @@ Backend-neutral split replay runtime. (47 modules, 17398 lines)
 
 ### `torchlens.split.adapters`
 
-Split backend adapter resolution. (15 modules, 6732 lines)
+Split backend adapter resolution. (15 modules, 6631 lines)
 
 | Module | What it holds | Lines |
 | --- | --- | ---: |
@@ -2515,12 +2515,12 @@ Split backend adapter resolution. (15 modules, 6732 lines)
 | `_torch_ownership` | Project Torch segment replicas into backend-neutral state sources. | 146 |
 | `_unsupported` | Unsupported split adapter shells for non-Torch backends. | 127 |
 | `base` | Split backend adapter protocol. | 217 |
-| `jax` | JAX native-IR split replay adapter. | 746 |
+| `jax` | JAX native-IR split replay adapter. | 754 |
 | `mlx` | Generated-eager MLX split replay adapter. | 749 |
 | `paddle` | Paddle generated-eager split replay adapter. | 655 |
 | `tf` | TensorFlow raw-op split replay adapter. | 780 |
-| `tinygrad` | tinygrad UOp split replay adapter. | 964 |
-| `torch` | Torch generated-eager split replay adapter. | 1472 |
+| `tinygrad` | tinygrad UOp split replay adapter. | 923 |
+| `torch` | Torch generated-eager split replay adapter. | 1404 |
 
 ### `torchlens.split.optimizers`
 

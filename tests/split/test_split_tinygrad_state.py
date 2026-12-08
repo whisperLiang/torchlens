@@ -247,3 +247,97 @@ def test_tinygrad_capture_preserves_distinct_uops_with_one_native_buffer(fails: 
     assert grad.uop is original_grad_uop
     assert first.is_param is False
     assert first.tolist() == second.tolist() == [1.0, 2.0]
+
+
+def test_tinygrad_aliased_module_container_discovery_and_prepare_graph() -> None:
+    """Aliased modules stored inside non-module tuple attributes must not fail discovery."""
+
+    tinygrad = pytest.importorskip("tinygrad")
+    nn = tinygrad.nn
+    Tensor = tinygrad.Tensor
+
+    from torchlens.backends.tinygrad.backend import discover_tinygrad_module_tree
+    from torchlens.split import prepare_graph
+
+    class AliasedDetector:
+        def __init__(self) -> None:
+            self.stem = nn.Conv2d(3, 4, 1)
+            self.modules = (self.stem,)
+            for name in dir(self.stem):
+                value = getattr(self.stem, name)
+                if isinstance(value, Tensor):
+                    value.to_("CPU").realize()
+
+        def __call__(self, x: Any) -> Any:
+            return self.stem(x).relu().mean(axis=(2, 3))
+
+    model = AliasedDetector()
+    tree = discover_tinygrad_module_tree(model)
+    assert tree is not None
+    assert "stem" in tree.metadata
+    assert "self" in tree.metadata
+    assert "modules.0" not in tree.metadata
+
+    x = Tensor.ones(1, 3, 4, 4, device="CPU").realize()
+    graph = prepare_graph(model, x, backend="tinygrad")
+    dag = graph.compute_dag()
+    runtime = graph.materialize(graph.analyze(dag.to_partition(frozenset({dag.nodes[0].call_id}))))
+    out = runtime.run_suffix(runtime.run_prefix(x))
+    expected = model(x).realize()
+    assert out.shape == expected.shape
+    assert (
+        max(abs(a - b) for a, b in zip(out.tolist()[0], expected.tolist()[0], strict=True)) < 1e-5
+    )
+
+
+def test_tinygrad_inference_replay_keeps_segment_uops_lazy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inference replay keeps intermediate UOps lazy and batch-realizes at segment boundaries."""
+
+    tinygrad = pytest.importorskip("tinygrad")
+    nn = tinygrad.nn
+    Tensor = tinygrad.Tensor
+
+    from torchlens.backends.tinygrad.backend import TinygradBackend
+    from torchlens.split import prepare_graph
+
+    conv1 = nn.Conv2d(3, 4, 3, padding=1)
+    conv2 = nn.Conv2d(4, 4, 3, padding=1)
+    head = nn.Linear(4 * 4 * 4, 3)
+    for mod in (conv1, conv2, head):
+        for name in dir(mod):
+            val = getattr(mod, name)
+            if isinstance(val, Tensor):
+                val.to_("CPU").realize()
+
+    def model(x: Any) -> Any:
+        h = conv1(x).relu()
+        h = conv2(h).relu() + h
+        h = h.avg_pool2d(kernel_size=(2, 2))
+        return head(h.flatten(1))
+
+    x = Tensor.ones(2, 3, 8, 8, device="CPU").realize()
+    graph = prepare_graph(model, x, backend="tinygrad")
+    dag = graph.compute_dag()
+    cut = frozenset(call.call_id for call in dag.nodes[: len(dag.nodes) // 2])
+    runtime = graph.materialize(graph.analyze(dag.to_partition(cut)))
+
+    calls: list[Any] = []
+    orig_copy = TinygradBackend._realized_copy
+
+    def spying_copy(self: Any, value: Any, **kwargs: Any) -> Any:
+        calls.append(value)
+        return orig_copy(self, value, **kwargs)
+
+    monkeypatch.setattr(TinygradBackend, "_realized_copy", spying_copy)
+    rx = Tensor.ones(2, 3, 8, 8, device="CPU").realize()
+    boundary = runtime.run_prefix(rx)
+    assert all(isinstance(v, Tensor) for v in boundary.tensors.values())
+    out = runtime.run_suffix(boundary)
+    assert not calls
+    expected = model(rx).realize()
+    diff = max(
+        abs(a - b)
+        for row_o, row_e in zip(out.tolist(), expected.tolist(), strict=True)
+        for a, b in zip(row_o, row_e, strict=True)
+    )
+    assert diff < 1e-5

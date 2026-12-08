@@ -470,3 +470,155 @@ def test_paddle_release_schedule_and_training_parity() -> None:
         np.testing.assert_allclose(x.grad.numpy(), x_ref.grad.numpy(), atol=1e-5, rtol=1e-4)
         """
     )
+
+
+def test_torch_fast_guard_certifies_batchnorm_and_deterministic_conv_ops(
+    monkeypatch: Any,
+) -> None:
+    """PyTorch fast guard handles BatchNorm buffers and skips RNG restore on deterministic ops."""
+    import torch
+    from torch import nn
+
+    import torchlens.split.adapters.torch as torch_adapter
+    from torchlens.split import prepare_graph
+
+    class ConvNet(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv1 = nn.Conv2d(3, 8, 3, padding=1)
+            self.bn1 = nn.BatchNorm2d(8)
+            self.relu = nn.ReLU(inplace=True)
+            self.pool = nn.MaxPool2d(2)
+            self.conv2 = nn.Conv2d(8, 8, 3, padding=1)
+            self.bn2 = nn.BatchNorm2d(8)
+            self.avg = nn.AdaptiveAvgPool2d(1)
+            self.fc = nn.Linear(8, 4)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            h = self.pool(self.relu(self.bn1(self.conv1(x))))
+            h = self.relu(self.bn2(self.conv2(h))) + h
+            return self.fc(self.avg(h).flatten(1))
+
+    torch.manual_seed(0)
+    model = ConvNet().eval()
+    x = torch.randn(2, 3, 16, 16)
+    graph = prepare_graph(model, x)
+    dag = graph.compute_dag()
+    cut = frozenset(call.call_id for call in dag.nodes[: len(dag.nodes) // 2])
+    rt = graph.materialize(graph.analyze(dag.to_partition(cut)))
+
+    assert rt.segments.prefix._fast_guard_certified is True
+    assert rt.segments.suffix._fast_guard_certified is True
+
+    calls: list[Any] = []
+
+    def fail_on_restore(*args: Any, **kwargs: Any) -> Any:
+        calls.append(args[0])
+        raise AssertionError("deterministic fast-guard should not call RNG restore")
+
+    monkeypatch.setattr(torch_adapter, "execute_with_restored_rng_autocast", fail_on_restore)
+    rx = torch.randn(3, 3, 16, 16)
+    out = rt.run_suffix(rt.run_prefix(rx))
+    torch.testing.assert_close(out, model(rx))
+    assert not calls
+
+    stochastic = nn.Sequential(nn.Linear(4, 4), nn.Dropout(p=0.5)).train()
+    s_graph = prepare_graph(stochastic, torch.randn(2, 4))
+    s_dag = s_graph.compute_dag()
+    s_rt = s_graph.materialize(
+        s_graph.analyze(s_dag.to_partition(frozenset({s_dag.nodes[0].call_id})))
+    )
+    assert s_rt.segments.suffix._fast_guard_certified is False
+
+
+def test_tinygrad_dynamic_shape_src_template_cache_reuses_batch(monkeypatch: Any) -> None:
+    """Repeated tinygrad dynamic-batch calls reuse cached rewritten UOp sources."""
+    tinygrad = pytest.importorskip("tinygrad")
+    nn = tinygrad.nn
+    Tensor = tinygrad.Tensor
+
+    from torchlens.split import prepare_graph
+    from torchlens.split.adapters.tinygrad import _TinygradGeneratedSegmentBase
+
+    conv = nn.Conv2d(3, 4, 3, padding=1)
+    head = nn.Linear(4 * 4 * 4, 3)
+    for mod in (conv, head):
+        for name in dir(mod):
+            val = getattr(mod, name)
+            if isinstance(val, Tensor):
+                val.to_("CPU").realize()
+
+    def model(x: Any) -> Any:
+        h = conv(x).relu().avg_pool2d(kernel_size=(2, 2))
+        return head(h.flatten(1))
+
+    x1 = Tensor.ones(1, 3, 8, 8, device="CPU").realize()
+    graph = prepare_graph(model, x1, backend="tinygrad")
+    dag = graph.compute_dag()
+    rt = graph.materialize(
+        graph.analyze(
+            dag.to_partition(frozenset(c.call_id for c in dag.nodes[: len(dag.nodes) // 2]))
+        )
+    )
+
+    rewrites: list[str] = []
+    orig = _TinygradGeneratedSegmentBase._rewrite_dynamic_uop_src
+
+    def spy_rewrite(self: Any, node: Any, src: list[Any], overlay: dict[str, Any]) -> list[Any]:
+        rewrites.append(node.canonical_id)
+        return orig(self, node, src, overlay)
+
+    monkeypatch.setattr(_TinygradGeneratedSegmentBase, "_rewrite_dynamic_uop_src", spy_rewrite)
+    rx = Tensor.ones(2, 3, 8, 8, device="CPU").realize()
+    out1 = rt.run_suffix(rt.run_prefix(rx))
+    first_count = len(rewrites)
+    assert first_count > 0
+    rewrites.clear()
+    out2 = rt.run_suffix(rt.run_prefix(rx))
+    assert rewrites == []
+    expected = model(rx).realize()
+    for o in (out1, out2):
+        diff = max(
+            abs(a - b)
+            for row_o, row_e in zip(o.tolist(), expected.tolist(), strict=True)
+            for a, b in zip(row_o, row_e, strict=True)
+        )
+        assert diff < 1e-5
+
+
+def test_jax_defers_jit_past_first_call_per_shape() -> None:
+    """First call per shape stays eager to avoid compiling throwaway probes; second call JITs."""
+    jax = pytest.importorskip("jax")
+    jnp = pytest.importorskip("jax.numpy")
+    from torchlens.split import prepare_graph
+
+    w1 = jnp.ones((4, 6), dtype=jnp.float32)
+    w2 = jnp.ones((6, 2), dtype=jnp.float32)
+
+    def model(x: Any) -> Any:
+        return jnp.tanh(jnp.dot(jax.nn.relu(jnp.dot(x, w1)), w2))
+
+    x = jnp.ones((2, 4), dtype=jnp.float32)
+    graph = prepare_graph(model, x, backend="jax")
+    dag = graph.compute_dag()
+    rt = graph.materialize(
+        graph.analyze(
+            dag.to_partition(frozenset(c.call_id for c in dag.nodes[: len(dag.nodes) // 2]))
+        )
+    )
+    prefix, suffix = rt.segments.prefix, rt.segments.suffix
+    assert len(prefix._jit_cache) == 0
+    assert len(suffix._jit_cache) == 0
+
+    b1 = rt.run_prefix(x)
+    out1 = rt.run_suffix(b1)
+    assert len(prefix._jit_cache) == 0
+    assert len(suffix._jit_cache) == 0
+
+    b2 = rt.run_prefix(x)
+    out2 = rt.run_suffix(b2)
+    assert len(prefix._jit_cache) == 1 or len(prefix._blueprint.steps) < 2
+    assert len(suffix._jit_cache) == 1 or len(suffix._blueprint.steps) < 2
+    expected = model(x)
+    np.testing.assert_allclose(np.asarray(out1), np.asarray(expected), atol=1e-5, rtol=1e-5)
+    np.testing.assert_allclose(np.asarray(out2), np.asarray(expected), atol=1e-5, rtol=1e-5)

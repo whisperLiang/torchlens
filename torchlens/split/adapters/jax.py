@@ -254,6 +254,7 @@ class _JaxGeneratedSegmentBase:
             lambda: _build_jax_blueprint(graph, plan, spec, node_ids, is_suffix=is_suffix),
         )
         self._jit_cache: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
+        self._jit_seen_keys: OrderedDict[tuple[Any, ...], None] = OrderedDict()
         self._jit_disabled = False
 
     def _context(self, node: SplitTraceNode, reason: str) -> SplitErrorContext:
@@ -402,6 +403,13 @@ class _JaxGeneratedSegmentBase:
         fn = self._jit_cache.get(cache_key)
         if fn is not None:
             self._jit_cache.move_to_end(cache_key)
+        elif cache_key not in self._jit_seen_keys:
+            # Defer XLA compilation past the first call per shape so one-shot
+            # validation runtimes (e.g. prepare_graph batch probe) stay eager.
+            self._jit_seen_keys[cache_key] = None
+            if len(self._jit_seen_keys) > 32:
+                self._jit_seen_keys.popitem(last=False)
+            return None
         else:
 
             def _compiled_fn(*args: Any) -> tuple[Any, ...]:

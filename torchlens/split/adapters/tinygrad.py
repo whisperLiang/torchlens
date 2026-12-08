@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from math import prod
 from typing import Any
 
@@ -16,12 +17,20 @@ from ...backends.tinygrad.backend import (
 )
 from .._capture_projection import reorder_container_leaves
 from .._tinygrad_state import (
+    TinygradRunState,
     _TinygradStep,
     build_tinygrad_blueprint,
+    flatten_tinygrad_tensor_leaves,
+    get_or_create_tinygrad_src_cache,
     is_tinygrad_literal_uop,
     preserve_caller_cuda_context,
+    realize_tinygrad_boundary_tensors,
+    realize_tinygrad_output_tree,
     replace_tinygrad_shape_tuple,
+    rewrite_tinygrad_uop_device,
+    tinygrad_nested_close as _nested_close,
     tinygrad_shape_tuple,
+    tinygrad_uop_shape as _tinygrad_uop_shape,
 )
 from ..boundary import ReplayBoundary
 from ..errors import SplitErrorContext, SplitUnsupportedError
@@ -43,20 +52,7 @@ def _tinygrad_tensor_type() -> Any:
 def _flatten_tensor_leaves(value: Any) -> list[Any]:
     """Collect tinygrad tensor leaves in deterministic traversal order."""
 
-    tensor_type = _tinygrad_tensor_type()
-    if isinstance(value, tensor_type):
-        return [value]
-    if isinstance(value, dict):
-        leaves: list[Any] = []
-        for key in sorted(value, key=repr):
-            leaves.extend(_flatten_tensor_leaves(value[key]))
-        return leaves
-    if isinstance(value, (list, tuple)):
-        leaves = []
-        for item in value:
-            leaves.extend(_flatten_tensor_leaves(item))
-        return leaves
-    return []
+    return flatten_tinygrad_tensor_leaves(value, _tinygrad_tensor_type())
 
 
 def _tinygrad_ops() -> Any:
@@ -70,67 +66,9 @@ def _tinygrad_ops() -> Any:
 def _rewrite_tinygrad_uop_device(
     uop: Any, target_device: str | None, memo: dict[int, Any] | None = None
 ) -> Any:
-    """Rewrite captured DEVICE leaves, visiting each shared UOp once.
+    """Rewrite captured DEVICE leaves while respecting monkeypatched ops."""
 
-    Parameters
-    ----------
-    uop
-        Root of the captured UOp graph to rewrite.
-    target_device
-        Device requested for this replay, or None to preserve the graph.
-    memo
-        Per-replay-node cache shared by source and final-root rewrites.
-
-    Returns
-    -------
-    Any
-        Rewritten root, with shared subgraphs retained.
-    """
-
-    if target_device is None or not hasattr(uop, "replace"):
-        return uop
-    ops = _tinygrad_ops()
-    rewritten = {} if memo is None else memo
-    stack = [(uop, False)]
-    while stack:
-        node, expanded = stack.pop()
-        key = id(node)
-        if key in rewritten:
-            continue
-        if not hasattr(node, "replace"):
-            rewritten[key] = node
-            continue
-        if getattr(node, "op", None) is ops.DEVICE:
-            result = (
-                node
-                if getattr(node, "arg", None) == target_device
-                else node.replace(arg=target_device)
-            )
-        else:
-            src = tuple(getattr(node, "src", ()) or ())
-            if not expanded and src:
-                stack.append((node, True))
-                stack.extend((child, False) for child in reversed(src))
-                continue
-            rewritten_src = tuple(rewritten[id(child)] for child in src)
-            result = (
-                node
-                if all(child is source for child, source in zip(rewritten_src, src, strict=True))
-                else node.replace(src=rewritten_src)
-            )
-        rewritten[key] = result
-        # The final-root pass may encounter a source replacement again.
-        rewritten[id(result)] = result
-    return rewritten[id(uop)]
-
-
-def _tinygrad_uop_shape(value: Any) -> tuple[int, ...] | None:
-    """Return a UOp output shape when tinygrad can infer it."""
-
-    try:
-        return tuple(int(dim) for dim in value.shape)
-    except Exception:
-        return None
+    return rewrite_tinygrad_uop_device(uop, target_device, memo, device_op=_tinygrad_ops().DEVICE)
 
 
 class _TinygradGeneratedSegmentBase:
@@ -164,6 +102,9 @@ class _TinygradGeneratedSegmentBase:
         )
         self._param_lineage_ids = self._blueprint.param_lineage_ids
         self._const_lineage_ids = self._blueprint.const_lineage_ids
+        self._prepared_src_cache: OrderedDict[
+            tuple[int | None, str | None], dict[str, tuple[Any, ...]]
+        ] = OrderedDict()
 
     @property
     def _has_symbolic_batch(self) -> bool:
@@ -531,22 +472,44 @@ class _TinygradGeneratedSegmentBase:
                 or self._backend.is_tensor(candidate)
             ):
                 bound = self._move_source_to_device(candidate, target_device)
-                return bound if preserve_autograd else self._backend._realized_copy(bound)
+                if preserve_autograd or not hasattr(bound, "detach"):
+                    return bound
+                return bound.detach()
         return None
+
+    def _resolve_step_src(
+        self,
+        step: _TinygradStep,
+        capture: TinygradUOpCapture,
+        run_state: TinygradRunState,
+    ) -> list[Any]:
+        """Resolve static/dynamic UOp sources with a per-(batch, device) template cache."""
+
+        nid = step.node.canonical_id
+        if nid in run_state.step_src_map:
+            return list(run_state.step_src_map[nid])
+        src = [
+            _rewrite_tinygrad_uop_device(item, run_state.target_device, run_state.device_rewrites)
+            for item in (getattr(capture.uop, "src", ()) or ())
+        ]
+        # Rewrite literals only when runtime batch changes, before inserting parents.
+        if self._dynamic_batch_rewrite_required:
+            src = self._rewrite_dynamic_uop_src(step.node, src, run_state.overlay)
+        run_state.step_src_map[nid] = tuple(src)
+        return src
 
     def _execute_uop(
         self,
         step: _TinygradStep,
-        overlay: dict[str, Any],
-        *,
-        preserve_autograd: bool = False,
-        target_device: str | None = None,
+        run_state: TinygradRunState,
     ) -> Any:
         """Replay one captured tinygrad UOp using runtime parent values."""
 
         from tinygrad.uop import GroupOp
 
         node = step.node
+        overlay = run_state.overlay
+        target_device = run_state.target_device
         capture = node.target
         if not isinstance(capture, TinygradUOpCapture):
             raise SplitUnsupportedError(
@@ -556,23 +519,16 @@ class _TinygradGeneratedSegmentBase:
             )
         if node.op_type == "buffer":
             bound = self._execute_buffer_uop(
-                node, capture, preserve_autograd=preserve_autograd, target_device=target_device
+                node,
+                capture,
+                preserve_autograd=run_state.preserve_autograd,
+                target_device=target_device,
             )
             if bound is not None:
                 return bound
-        device_rewrites: dict[int, Any] = {}
-        src = [
-            _rewrite_tinygrad_uop_device(item, target_device, device_rewrites)
-            for item in (getattr(capture.uop, "src", ()) or ())
-        ]
+        src = self._resolve_step_src(step, capture, run_state)
         if not src and not step.parent_specs:
             return self._move_source_to_device(capture.payload_snapshot, target_device)
-        # Shape recipes describe the captured literals, never a runtime
-        # tensor's already-bound shape.  Rewrite before inserting replay
-        # parents: otherwise a runtime shape such as (B, 1, 4) can match the
-        # captured (1, 4) suffix and spuriously acquire a second batch axis.
-        if self._dynamic_batch_rewrite_required:
-            src = self._rewrite_dynamic_uop_src(node, src, overlay)
         replay_uop = capture.uop.replace(src=tuple(src))
         is_alu = capture.uop.op in GroupOp.ALU
         for pspec in step.parent_specs:
@@ -599,7 +555,7 @@ class _TinygradGeneratedSegmentBase:
                 pspec.parent_id, pspec.parent_label, node, overlay
             )
             if (
-                preserve_autograd
+                run_state.preserve_autograd
                 or self._has_symbolic_batch
                 or _source_matches_payload(src[pos], parent_value)
             ):
@@ -617,10 +573,9 @@ class _TinygradGeneratedSegmentBase:
             replay_uop = _rewrite_tinygrad_uop_device(
                 replay_uop,
                 target_device,
-                device_rewrites,
+                run_state.device_rewrites,
             )
-            value = self._backend._tensor_from_uop(replay_uop)
-            return value if preserve_autograd else self._backend._realized_copy(value)
+            return self._backend._tensor_from_uop(replay_uop)
         except Exception as exc:
             recipes = (
                 ()
@@ -647,6 +602,16 @@ class _TinygradGeneratedSegmentBase:
         """Execute this segment's precompiled steps and release dead values."""
 
         target_device = target_device or self._overlay_device(overlay)
+        runtime_batch = None if self._shape_binding is None else self._shape_binding.batch_size
+        run_state = TinygradRunState(
+            overlay=overlay,
+            preserve_autograd=preserve_autograd,
+            target_device=target_device,
+            device_rewrites={},
+            step_src_map=get_or_create_tinygrad_src_cache(
+                self._prepared_src_cache, (runtime_batch, target_device)
+            ),
+        )
         with preserve_caller_cuda_context():
             for step in self._blueprint.steps:
                 nid = step.node.canonical_id
@@ -658,12 +623,7 @@ class _TinygradGeneratedSegmentBase:
                             target_device=target_device,
                         )
                 else:
-                    overlay[nid] = self._execute_uop(
-                        step,
-                        overlay,
-                        preserve_autograd=preserve_autograd,
-                        target_device=target_device,
-                    )
+                    overlay[nid] = self._execute_uop(step, run_state)
                 for release_id in step.release_ids:
                     overlay.pop(release_id, None)
         return overlay
@@ -708,12 +668,10 @@ class TinygradGeneratedPrefix(_TinygradGeneratedSegmentBase):
             )
         runtime_batch_size = None if self._shape_binding is None else self._shape_binding.batch_size
         self._execute_nodes(overlay, preserve_autograd=not detach_boundary)
-        boundary_tensors: dict[str, Any] = {}
-        for key, node_id in self._blueprint.boundary_items:
-            value = overlay[node_id]
-            boundary_tensors[key] = (
-                self._backend._realized_copy(value) if detach_boundary else value
-            )
+        raw_boundary = {key: overlay[node_id] for key, node_id in self._blueprint.boundary_items}
+        boundary_tensors = realize_tinygrad_boundary_tensors(
+            self._backend, raw_boundary, detach_boundary=detach_boundary
+        )
         return ReplayBoundary(
             backend="tinygrad",
             tensors=boundary_tensors,
@@ -762,7 +720,10 @@ class TinygradGeneratedSuffix(_TinygradGeneratedSegmentBase):
             preserve_autograd=preserve_autograd,
             target_device=self._overlay_device(overlay),
         )
-        return self._reconstruct_output(overlay)
+        output = self._reconstruct_output(overlay)
+        if not preserve_autograd:
+            realize_tinygrad_output_tree(self._backend, output)
+        return output
 
     def _output_leaf(self, node: SplitTraceNode, overlay: dict[str, Any]) -> Any:
         """Return one final-output leaf value."""
@@ -855,6 +816,11 @@ class TinygradSplitAdapter(SplitPolicyMixin):
 
         if not self.is_tensor(value):
             return value
+        if hasattr(value, "detach") and hasattr(value, "clone"):
+            try:
+                return value.detach().clone().realize()
+            except (NotImplementedError, RuntimeError):
+                pass
         return self._backend._realized_copy(value)
 
     def resize_batch(self, value: Any, axis: int, batch_size: int) -> Any:
@@ -913,8 +879,12 @@ class TinygradSplitAdapter(SplitPolicyMixin):
 
         if not (self.is_tensor(left) and self.is_tensor(right)):
             return left == right
-        left_payload = self._backend._realized_copy(left).tolist()
-        right_payload = self._backend._realized_copy(right).tolist()
+        try:
+            left_payload = left.realize().tolist()
+            right_payload = right.realize().tolist()
+        except (NotImplementedError, RuntimeError):
+            left_payload = self._backend._realized_copy(left).tolist()
+            right_payload = self._backend._realized_copy(right).tolist()
         return _nested_close(left_payload, right_payload, atol=atol, rtol=rtol)
 
     def build_segments(
@@ -944,17 +914,6 @@ class TinygradSplitAdapter(SplitPolicyMixin):
             node_ids=plan.prefix_node_ids,
         )
         return SegmentBundle(prefix=prefix, training_prefix=training_prefix, suffix=suffix)
-
-
-def _nested_close(left: Any, right: Any, *, atol: float, rtol: float) -> bool:
-    """Return whether nested scalar payloads are numerically close."""
-
-    if isinstance(left, list) and isinstance(right, list):
-        return len(left) == len(right) and all(
-            _nested_close(l_item, r_item, atol=atol, rtol=rtol)
-            for l_item, r_item in zip(left, right, strict=True)
-        )
-    return abs(float(left) - float(right)) <= atol + rtol * abs(float(right))
 
 
 __all__ = (

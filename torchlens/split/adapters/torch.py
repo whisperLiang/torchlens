@@ -5,22 +5,21 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
-from types import BuiltinFunctionType, MappingProxyType, MethodDescriptorType, WrapperDescriptorType
+from types import MappingProxyType
 from typing import Any
 
 from torchlens.split.errors import SplitRequestError
 
-from ... import _state
 from ..._ir.container import (
     rebuild_container_from_spec,
 )
-from ..._utils._torch_compat import autocast_is_enabled, get_variable_functions_class
-from ..._utils._torch_symbols import torch_attr
+from ..._utils._torch_compat import autocast_is_enabled
 from ..._utils.collections import _path_component_key
 from ..._utils.rng import AutocastRestore, execute_with_restored_rng_autocast
 from ...intervention._types import LiteralTensor, LiteralValue, ParentRef, Unsupported
 from .._torch_compact import cached_torch_call_guards, live_buffer_value
 from .._torch_liveness import release_schedule
+from .._torch_rng_replay import resolve_rng_free_torch_targets
 from ..boundary import ReplayBoundary
 from ..errors import SplitErrorContext, SplitUnsupportedError
 from ..frontier import boundary_key_for_node
@@ -137,94 +136,9 @@ def _plain_replay_template(component: Any, torch: Any) -> bool:
 
 
 def _rng_free_torch_targets(torch: Any) -> tuple[Any, ...]:
-    """Resolve a small, exact-identity set of deterministic Torch builtins."""
+    """Resolve exact-identity deterministic Torch builtins and wrappers."""
 
-    from ..._utils.display import identity
-
-    variable_functions = get_variable_functions_class()
-    functions = (
-        getattr(torch.nn.functional, "linear", None),
-        getattr(torch.nn.functional, "gelu", None),
-        getattr(variable_functions, "meshgrid", None),
-        *(
-            torch_attr(name)
-            for name in (
-                "relu",
-                "conv2d",
-                "layer_norm",
-                "cat",
-                "stack",
-                "concat",
-                "sum",
-                "split_with_sizes",
-                "arange",
-                "floor_divide",
-                "pow",
-                "linspace",
-                "meshgrid",
-                "topk",
-                "gather",
-                "grid_sampler",
-                "zeros",
-                "ones_like",
-                "_shape_as_tensor",
-            )
-        ),
-    )
-    tensor_methods = (
-        "view",
-        "permute",
-        "__getitem__",
-        "__mul__",
-        "__rmul__",
-        "__add__",
-        "__sub__",
-        "__truediv__",
-        "__invert__",
-        "__eq__",
-        "contiguous",
-        "transpose",
-        "reshape",
-        "flatten",
-        "unbind",
-        "chunk",
-        "unsqueeze",
-        "sin",
-        "cos",
-        "masked_fill",
-        "sum",
-        "expand",
-        "repeat",
-        "cumsum",
-        "exp",
-        "max",
-        "softmax",
-        "float",
-        "to",
-        "new_zeros",
-        "prod",
-        "__gt__",
-        "__lt__",
-        "__and__",
-        "all",
-        "detach",
-    )
-    candidates = (*functions, *(getattr(torch.Tensor, name, None) for name in tensor_methods))
-    decorated_to_orig, _ = _state.wrap_epoch_ledgers()
-    originals = (decorated_to_orig.get(id(target), target) for target in candidates)
-    builtins = tuple(
-        target
-        for target in originals
-        if type(target) in (BuiltinFunctionType, MethodDescriptorType, WrapperDescriptorType)
-    )
-    # The TorchLens identity placeholder only returns its argument. PyTorch's
-    # SiLU and interpolate wrappers are deterministic for plain tensors; the
-    # replay fast path separately excludes custom tensor dispatch and modes.
-    python_targets = (identity, torch.nn.functional.silu, torch.nn.functional.interpolate)
-    return (
-        *builtins,
-        *(decorated_to_orig.get(id(target), target) for target in python_targets),
-    )
+    return resolve_rng_free_torch_targets(torch)
 
 
 def _module_for_param_ref(param_ref: Any) -> Any | None:
@@ -532,17 +446,27 @@ class _GeneratedSegmentBase:
         """Certify a segment whose plain builtins cannot change execution modes."""
 
         torch = _torch()
+        state_types = (torch.Tensor, torch.nn.Parameter)
         state_refs: dict[int, Any] = {}
+        buffer_refs: dict[int, Any] = {}
         for node, group, executor in self._execution_steps:
             if group is None:
-                if node.is_buffer:
-                    return False
+                if node.is_buffer and self.use_live_param_sources:
+                    buf = node.buffer_refs[0] if node.buffer_refs else None
+                    if buf is None or type(live_buffer_value(buf)) not in state_types:
+                        return False
+                    buffer_refs[id(buf)] = buf
+                    continue
                 value = getattr(node.op, "out", None)
                 if value is None or not _plain_torch_arguments(value, torch):
                     return False
                 continue
-            if executor is None or executor.target is None or executor.buffer_refs:
+            if executor is None or executor.target is None:
                 return False
+            for buf in executor.buffer_refs:
+                if type(live_buffer_value(buf)) not in state_types:
+                    return False
+                buffer_refs[id(buf)] = buf
             template = executor.args_template
             if template is None or not self._static_rng_free(executor.target, template):
                 return False
@@ -555,13 +479,13 @@ class _GeneratedSegmentBase:
                 return False
             for ref in executor.param_refs:
                 handle = getattr(ref, "handle", None)
-                if type(handle) not in (torch.Tensor, torch.nn.Parameter):
+                if type(handle) not in state_types:
                     return False
                 state_refs[id(ref)] = ref
                 module = _module_for_param_ref(ref)
                 for buffer in (getattr(module, "buffers", None) or {}).values():
                     buffer_handle = getattr(buffer, "handle", None)
-                    if type(buffer_handle) not in (torch.Tensor, torch.nn.Parameter):
+                    if type(buffer_handle) not in state_types:
                         return False
                     state_refs[id(buffer)] = buffer
             if not all(
@@ -572,6 +496,7 @@ class _GeneratedSegmentBase:
             ):
                 return False
         self._fast_guard_state_refs = tuple(state_refs.values())
+        self._fast_guard_buffer_refs = tuple(buffer_refs.values())
         return True
 
     def _static_rng_free(self, target: Any, template: Any) -> bool:
@@ -604,9 +529,16 @@ class _GeneratedSegmentBase:
             return False
         torch = _torch()
         state_types = (torch.Tensor, torch.nn.Parameter)
-        if not all(_plain_torch_arguments(value, torch) for value in values) or any(
-            type(getattr(ref, "handle", None)) not in state_types
-            for ref in self._fast_guard_state_refs
+        if (
+            not all(_plain_torch_arguments(value, torch) for value in values)
+            or any(
+                type(getattr(ref, "handle", None)) not in state_types
+                for ref in self._fast_guard_state_refs
+            )
+            or any(
+                type(live_buffer_value(buf)) not in state_types
+                for buf in getattr(self, "_fast_guard_buffer_refs", ())
+            )
         ):
             return False
         if any(

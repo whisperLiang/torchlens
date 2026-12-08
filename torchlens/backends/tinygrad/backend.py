@@ -1998,39 +1998,18 @@ def _walk_tinygrad_modules(
     modules_by_class: defaultdict[type[Any], dict[int, str]],
     param_owner_by_address: dict[str, str],
     param_address_by_uop_id: dict[int, str],
+    parent_address: str | None = None,
 ) -> None:
-    """Walk callable object attributes and populate tinygrad module metadata.
-
-    Parameters
-    ----------
-    module
-        Module-like object instance.
-    address
-        TorchLens address for ``module``.
-    metadata
-        Metadata mapping being populated.
-    address_by_id
-        Primary address mapping being populated.
-    modules_by_class
-        Class-level wrapper mapping being populated.
-    param_owner_by_address
-        Parameter owner mapping being populated.
-    param_address_by_uop_id
-        Parameter UOp identity mapping being populated.
-
-    Returns
-    -------
-    None
-        Mappings are updated in place.
-    """
+    """Walk callable object attributes and populate tinygrad module metadata."""
 
     module_id = id(module)
     primary = address_by_id.get(module_id)
     if primary is not None:
         metadata[primary].setdefault("all_addresses", [primary]).append(address)
-        parent_address = address.rpartition(".")[0] or "self"
-        parent_children = metadata[parent_address]["address_children"]
-        parent_children.remove(address)
+        resolved_parent = parent_address or address.rpartition(".")[0] or "self"
+        parent_meta = metadata.get(resolved_parent)
+        if parent_meta is not None and address in parent_meta["address_children"]:
+            parent_meta["address_children"].remove(address)
         return
 
     address_by_id[module_id] = address
@@ -2066,6 +2045,7 @@ def _walk_tinygrad_modules(
             modules_by_class=modules_by_class,
             param_owner_by_address=param_owner_by_address,
             param_address_by_uop_id=param_address_by_uop_id,
+            parent_address=address,
         )
 
 
