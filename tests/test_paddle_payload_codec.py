@@ -75,7 +75,7 @@ def test_paddle_payload_codec_manifest_fields_are_registered() -> None:
     """Paddle codec should expose schema-v2 logical and transport metadata."""
 
     codec = get_payload_codec("paddle")
-    value = _tensor_for_dtype("bfloat16")
+    value = _tensor_for_dtype("bfloat16").cpu()
 
     assert codec.can_encode(value)
     assert isinstance(codec.validate_for_save(value, strict=True), Ok)

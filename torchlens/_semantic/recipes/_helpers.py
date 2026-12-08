@@ -348,7 +348,7 @@ def _primary_output_label(module: Any, call: Any) -> str | None:
     """
 
     paths = tuple(getattr(call, "output_paths", ()) or ())
-    if not paths:
+    if not paths or len(paths) < len(call.output_ops):
         return None
 
     primary_role = multi_output_role_from_path(paths[0], 0)

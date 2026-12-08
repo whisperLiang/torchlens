@@ -3268,7 +3268,7 @@ def _assert_same_treedef(left: Any, right: Any, *, label: str) -> None:
 
     import jax
 
-    if jax.tree.structure(left) != jax.tree.structure(right):
+    if cast(object, jax.tree.structure(left)) != cast(object, jax.tree.structure(right)):
         raise ValueError(f"{label} must have the same pytree structure as positional arg 0.")
 
 

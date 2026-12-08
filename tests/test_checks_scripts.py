@@ -306,3 +306,14 @@ def test_removed_spelling_lint_sweeps_workflow_and_config_files() -> None:
     planted = f"run: python -c \"capture=tl.options.CaptureOptions({removed}='none')\"\n"
     hits = removed_spelling_lint._scan_file(Path("planted.yml"), planted)
     assert [group for group, _, _ in hits] == ["options_flat"]
+
+
+def test_removed_trace_replay_does_not_hide_behind_split_usage() -> None:
+    """Only the reviewed SplitRuntime call survives; a Trace call still trips."""
+
+    path = removed_spelling_lint._REPO_ROOT / "examples/split_native_partition.py"
+    split_line = "torch.testing.assert_close(runtime.replay(inputs), reference(inputs))"
+    assert removed_spelling_lint._scan_file(path, split_line) == []
+    trace_line = "trace.replay(inputs)"
+    hits = removed_spelling_lint._scan_file(path, trace_line)
+    assert [group for group, _, _ in hits] == ["methods"]

@@ -611,10 +611,22 @@ def _backtrack(half: torch.Tensor, weight: torch.Tensor, step: torch.Tensor) -> 
     """Take the Newton step, halving it until the objective does not increase."""
 
     current = _logistic_objective(half, weight)
+    margin = -(half @ weight)
+    displacement = half @ step
     scale = 1.0
     for _ in range(30):
         candidate = weight - scale * step
-        if _logistic_objective(half, candidate) <= current:
+        shift = scale * displacement
+        if float(shift.abs().max()) <= 1:
+            # Subtracting two rounded objectives near the solution can reject
+            # every useful Newton step. Compute their difference directly:
+            # softplus(m + d) - softplus(m) = log1p(sigmoid(m) * expm1(d)).
+            delta = scale * (0.5 * scale * (step @ step) - weight @ step)
+            delta += 2 * torch.log1p(torch.sigmoid(margin) * torch.expm1(shift)).sum()
+            accepted = float(delta) <= 0
+        else:
+            accepted = _logistic_objective(half, candidate) <= current
+        if accepted:
             return candidate
         scale /= 2
     return weight - scale * step

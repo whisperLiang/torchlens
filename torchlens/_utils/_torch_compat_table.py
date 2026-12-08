@@ -186,6 +186,9 @@ _ROWS: tuple[CapabilityRow, ...] = (
         "HAS_FUNCOL_GROUP_RESOLUTION",
         absent_on=("2.1.2", "2.2.2", "2.3.1", "2.4.1", "2.5.1", "2.6.0", "2.7.1", "2.8.0", "2.9.1"),
     ),
+    # Fork probes added after the measured matrix; absence is deliberately unmeasured.
+    _row("HAS_FLEX_GEMM", measured=False),
+    _row("HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION", measured=False),
     _row("HAS_FUNCOL_MODULE"),
     _row("HAS_FUNCOL_WAIT_INTERPOSITION", absent_on=("2.1.2",)),
     _row("HAS_FUNCTORCH_APIS"),

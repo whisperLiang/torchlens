@@ -1,25 +1,9 @@
-"""Fitted contract: the no-optimizer lint + provenance field-set pin (F35; item 20).
+"""Observer fitted provenance and explicit Split optimizer ownership contracts.
 
-The architecture memo's fitted settlement (3.2): fittedness is a CONTRACT,
-not a layer -- one provenance-shaped record, one gate at every accepting
-seam, refuse-silent-refit, and the AST lint that makes "torchlens never
-trains" true by construction. The per-seam refusal behavior is tested by
-the owning lanes (tests/test_transforms_lib_projection.py pins
-``transform_params_invalid``, width-mismatch refusal, and the
-``pca_fitted_digest_mismatch`` tamper refusal). This suite owns the two
-package-wide pieces:
-
-- **No-optimizer AST lint**: no ``torch.optim`` optimizer construction and
-  no optimizer ``.step()`` call anywhere in ``torchlens/``, behind a
-  reason-bearing closed exemption ledger (one row today: the pinned
-  memory-profiler parity scenario, which trains its OWN 16-unit MLP to
-  exercise torch's categorizer and never touches user state).
-- **Provenance field-set pin**: the shipped fitted seam
-  (``tl.stats.PCA.fitted() -> tl.transforms.pca_apply``) carries the
-  FittedProvenance-shaped identity on the spec it emits -- algorithm
-  identity, fitting-data digest, fit scope, and the output geometry a
-  planner can price without executing. Dropping a field is a contract
-  regression, not a refactor.
+Observation and fitted transforms must not train a caller's model. The explicit
+Split training API may execute a caller-supplied optimizer in its six existing
+step functions. It never constructs one. The AST check enforces this distinction,
+and planted violations prove that licensing a step cannot license construction.
 """
 
 from __future__ import annotations
@@ -27,6 +11,8 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 PACKAGE_ROOT = REPO / "torchlens"
@@ -67,35 +53,110 @@ def _is_optimizer_construction(node: ast.Call) -> bool:
     return "optim" in dotted
 
 
+# Explicit training functions consume an optimizer supplied by their caller.
+# A license covers only .step(), never optimizer construction or other functions.
+SPLIT_OPTIMIZER_STEPS: dict[tuple[str, str], str] = {
+    ("split/_microbatch.py", "train_torch_microbatches"): "one logical batch update",
+    ("split/training.py", "_execute_torch_suffix"): "suffix parameter update",
+    ("split/training.py", "_train_suffix_paddle"): "native Paddle suffix update",
+    ("split/training.py", "_tinygrad_optimizer_step"): "native tinygrad update",
+    ("split/training.py", "_backward_prefix_torch"): "prefix update after gradient handoff",
+    ("split/training.py", "_backward_prefix_paddle"): "native Paddle prefix update",
+}
+
+
+def _optimizer_findings(source: str, rel: str) -> list[str]:
+    """Find construction and unlicensed steps, including inside licensed functions."""
+
+    tree = ast.parse(source)
+    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+    findings = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if _is_optimizer_construction(node):
+            findings.append(f"{rel}:{node.lineno} optimizer construction")
+            continue
+        func = node.func
+        if not (
+            isinstance(func, ast.Attribute)
+            and func.attr == "step"
+            and _OPTIMIZER_RECEIVER.search(ast.unparse(func.value))
+        ):
+            continue
+        owners = [owner for owner in functions if owner.lineno <= node.lineno <= owner.end_lineno]
+        owner = min(owners, key=lambda item: item.end_lineno - item.lineno) if owners else None
+        if owner is not None and (rel, owner.name) in SPLIT_OPTIMIZER_STEPS:
+            args = (*owner.args.posonlyargs, *owner.args.args, *owner.args.kwonlyargs)
+            if any(arg.arg == "optimizer" for arg in args) or (
+                owner.name == "_execute_torch_suffix"
+                and any(
+                    arg.arg == "options" and ast.unparse(arg.annotation) == "_TorchSuffixOptions"
+                    for arg in args
+                )
+            ):
+                continue
+        findings.append(f"{rel}:{node.lineno} optimizer .step() call")
+    return findings
+
+
 def test_no_optimizer_construction_or_step_in_package() -> None:
-    """Item 20's lint: torchlens never trains, true by construction."""
+    """Observers never fit; Split training only steps caller-owned optimizers."""
 
     findings: list[str] = []
     for path in _package_files():
         rel = str(path.relative_to(PACKAGE_ROOT))
-        if rel in OPTIMIZER_LINT_EXEMPT:
-            continue
-        source = path.read_text()
-        if "optim" not in source and ".step(" not in source:
-            continue  # cheap pre-filter; the AST pass is the authority
-        for node in ast.walk(ast.parse(source)):
-            if not isinstance(node, ast.Call):
-                continue
-            if _is_optimizer_construction(node):
-                findings.append(f"{rel}:{node.lineno} optimizer construction")
-                continue
-            func = node.func
-            if (
-                isinstance(func, ast.Attribute)
-                and func.attr == "step"
-                and _OPTIMIZER_RECEIVER.search(ast.unparse(func.value))
-            ):
-                findings.append(f"{rel}:{node.lineno} optimizer .step() call")
-    assert findings == [], (
-        f"no-optimizer lint violations: {findings} -- torchlens observes and "
-        "replays, it never fits; a genuinely self-contained diagnostic goes on "
-        "OPTIMIZER_LINT_EXEMPT with its reason"
+        if rel not in OPTIMIZER_LINT_EXEMPT:
+            findings.extend(_optimizer_findings(path.read_text(), rel))
+    assert findings == [], f"optimizer ownership violations: {findings}"
+
+
+@pytest.mark.parametrize("rel,name", sorted(SPLIT_OPTIMIZER_STEPS))
+def test_split_step_license_cannot_hide_construction_or_unlicensed_training(rel, name) -> None:
+    """An allowed function still rejects construction, missing ownership and nested steps."""
+
+    source = f"def {name}(optimizer):\n    optimizer.step()\n"
+    assert _optimizer_findings(source, rel) == []
+    assert (
+        "optimizer construction"
+        in _optimizer_findings(source + "    torch.optim.SGD(parameters)\n", rel)[0]
     )
+    assert (
+        "optimizer .step() call"
+        in _optimizer_findings(source.replace(name, "unlicensed_training"), rel)[0]
+    )
+    assert (
+        "optimizer .step() call" in _optimizer_findings(source.replace("(optimizer)", "()"), rel)[0]
+    )
+    assert (
+        "optimizer .step() call"
+        in _optimizer_findings(source + "    def nested():\n        optimizer.step()\n", rel)[0]
+    )
+
+
+def test_split_step_license_rows_still_name_caller_owned_steps() -> None:
+    """Deleted functions and removed caller parameters cannot leave a stale license."""
+
+    for (rel, name), reason in SPLIT_OPTIMIZER_STEPS.items():
+        tree = ast.parse((PACKAGE_ROOT / rel).read_text())
+        functions = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == name
+        ]
+        assert len(functions) == 1 and reason
+        args = (
+            *functions[0].args.posonlyargs,
+            *functions[0].args.args,
+            *functions[0].args.kwonlyargs,
+        )
+        assert any(arg.arg == "optimizer" for arg in args) or (
+            name == "_execute_torch_suffix"
+            and any(
+                arg.arg == "options" and ast.unparse(arg.annotation) == "_TorchSuffixOptions"
+                for arg in args
+            )
+        )
 
 
 def test_exemption_ledger_rows_still_exist() -> None:

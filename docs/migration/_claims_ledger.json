@@ -293,10 +293,9 @@
       "runtime_backend": "PyTorch eager (torch backend)",
       "models": "resnet18 cpu; GPT-2 HookedTransformer",
       "evidence": [
-        "benchmarks/perf_results_2026-05-14.md",
         "docs/_perf_numbers.md"
       ],
-      "evidence_note": "Same measurement as readme-halt-faster-than-raw.",
+      "evidence_note": "Historical timing table retained in docs/_perf_numbers.md; this row does not assert a new 3.x measurement.",
       "exclusions": "Only the early-halt case.",
       "date": "2026-10-29",
       "status": "historical",
@@ -745,6 +744,30 @@
       "evidence_note": "trace.run, tl.record and tl.extract each measured below a first full trace on the same workload; tl.extract takes one plain forward with hooks when every requested module returns one tensor (1.10x a plain forward on ResNet-18 CPU, 8 Nov 2026).",
       "exclusions": "A module that returns a tuple or dict (the LSTM tagger) makes tl.extract fall back to a full capture; trace.run falls back to a full capture when the call structure changes.",
       "date": "2026-11-08",
+      "status": "train-only",
+      "registry_ids": []
+    },
+    {
+      "id": "readme-native-split",
+      "category": "capability",
+      "wording": "This fork's `3.0.3+split.1` release also provides [native DAG partitioning, split replay and training](docs/reference/split_native_runtime.md) on the upstream 3.x core. See the [Split migration guide](docs/migration/split_3_x.md).",
+      "locations": [
+        {
+          "file": "README.md"
+        }
+      ],
+      "release": null,
+      "runtime_backend": "PyTorch eager and the declared native Split adapters",
+      "models": "ResNet18, ResNet50, BERT-base, RF-DETR Nano and DeepLabV3-ResNet50",
+      "evidence": [
+        "tests/split/test_split_real_models.py",
+        "tests/split/test_split_task_coverage.py",
+        "tests/split/test_split_state_migration.py",
+        "examples/split_upstream3.py"
+      ],
+      "evidence_note": "Native DAG replay, gradient handoff and recut contracts are exercised; backend-specific capability reports remain authoritative.",
+      "exclusions": "Only legal explicit DAG partitions; optional native dependencies and hardware must be available.",
+      "date": "2026-11-16",
       "status": "train-only",
       "registry_ids": []
     }

@@ -63,6 +63,16 @@ and class names their subpackage marks experimental keep that status:
 
 | Code | Refusal | Remedy class |
 |---|---|---|
+| `split_error` | Base typed Split Runtime failure, retaining its optional structured context | Inspect the concrete exception subtype and context |
+| `split_request_error` | A Split request violates its explicit graph or execution contract | Follow the request diagnosis and analyze the explicit `GraphPartition` before materialization |
+| `split_boundary_error` | A boundary payload, shape, dtype, alias or gradient does not match the analyzed Split contract | Supply a boundary from the matching prefix and preserve its canonical tensor keys |
+| `split_unsupported` | A requested Split operation, partition or placement cannot be established by the native adapter | Inspect the capability report and select a supported explicit partition or placement |
+| `split_argument_type` | A public Split argument has the wrong Python type (`ArgumentTypeError`, preserving `TypeError` lineage) | Use the argument type named in the error's remedy |
+| `module_identity_ambiguous` | tinygrad set members cannot receive distinct stable module addresses | Use an ordered container or give members distinct names |
+| `cuda_driver_unavailable` | Paddle's native CUDA context inspector cannot load the driver | Restore the NVIDIA driver installation |
+| `cuda_context_inspection_failed` | A Paddle CUDA context query or switch returns a driver failure | Inspect the named CUDA operation and status; recreate native state in a valid context |
+| `cuda_context_unavailable` | Paddle GPU storage has no owning CUDA context | Recreate inputs and model state in a valid native context |
+| `cuda_context_mismatch` | Paddle tensors on one GPU belong to different CUDA contexts | Create inputs and model state in the same native context |
 | `accessor_count_by_key_required` | `Accessor.count_by()` was called with no field name; `len(accessor)` is the total and a count needs a field to group by | Pass the field to count by (`count_by('module')`, `count_by('module', 'kind')`) |
 | `accessor_count_by_key_unknown` | `Accessor.count_by(key)` named a field that is not countable on this accessor's records (`exc.fields['countable']` lists the declared ones) | Count by a declared field or any string or int field every record carries |
 | `activation_not_saved` | Requested op activation was not retained by `save=` (also `xarray` export with nothing saved, and `Trace.reconstruct_output()` when the lone output op was not saved, on the live trace or after `tl.load`) | Re-run the capture with `save=` covering the op |

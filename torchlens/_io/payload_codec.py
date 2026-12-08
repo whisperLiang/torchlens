@@ -1492,14 +1492,23 @@ def _resolve_jax_device(jax_module: Any, map_location: Any) -> Any | None:
     if not isinstance(map_location, str):
         return None
     requested = map_location.lower()
+    platform = requested.split(":", 1)[0]
+    platform = {"cuda": "gpu", "rocm": "gpu"}.get(platform, platform)
     try:
-        devices = list(jax_module.devices())
+        # devices() lists only the default backend. Explicit CPU placement
+        # must still resolve on GPU hosts, and vice versa.
+        devices = list(
+            jax_module.devices(platform)
+            if platform in {"cpu", "gpu", "tpu"}
+            else jax_module.devices()
+        )
     except RuntimeError:
         return None
     for device in devices:
         device_text = str(device).lower()
         platform = str(getattr(device, "platform", "")).lower()
-        if requested in {device_text, platform} or requested in device_text:
+        indexed = f"{platform}:{getattr(device, 'id', '')}"
+        if requested in {device_text, platform, indexed} or requested in device_text:
             return device
     return None
 

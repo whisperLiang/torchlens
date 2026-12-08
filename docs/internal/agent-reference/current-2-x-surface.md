@@ -64,7 +64,7 @@ selection is `trace[tl.units(fused.layer_label,
 After an operation sums the expert axis, its output cannot be split into
 expert contributions from routing indices alone.
 
-- Top-level `torchlens.__all__` has 85 names: capture, save/load, intervention,
+- Top-level `torchlens.__all__` has 94 names: capture, save/load, intervention,
   selectors, helper transforms, observers, validation, and the three main log classes.
 - Fast paths (doc of record [docs/guides/fast_paths.md](../../guides/fast_paths.md)):
   `spec.bind(model)` (`tl.when(site, action).bind(model)`) is the capture-free bound executor,
@@ -155,7 +155,9 @@ expert contributions from routing indices alone.
   payload reads rejected explicitly; recorded ops carry capture-time equivalence classes and
   parameter identity, so the cooked Trace groups recurrent layers into passes like `tl.trace`.
   A `Recording` has no `draw()` and no facets (both need `to_trace()`); `tl.extract` takes only
-  `model`, `inputs`, `layers` and `detach_saved_activations`. `tl.record()`/fastlog is torch-only in the backend-v1
+  `model`, `inputs`, `layers` and `detach_saved_activations`. Its `layers="all"` form uses
+  one full trace and returns saved tensors including `output_1` and other declared output aliases.
+  `tl.record()`/fastlog is torch-only in the backend-v1
   registry. The old `keep_op=`/`keep_module=` alias kwargs are removed; `save=` is the only
   predicate spelling. Failed forwards default to
   the historical `on_forward_error="raise"` behavior; opt into
@@ -2195,3 +2197,22 @@ object's docstring):
   `TensorStats.num_posinf`, and `TensorStats.num_neginf` are optional exact counts;
   `TensorStats.num_nonfinite` and `TensorStats.num_finite` are `None` if any count
   is unknown. Reused `on_nonfinite='track'` false verdicts carry an exact zero census.
+
+## Split Runtime on the upstream 3.x core
+
+The fork keeps its lazy root Split exports and the public `torchlens.split`
+namespace. Use `prepare_graph`, `compute_dag`, `graph_profile`, `analyze` and
+`materialize` for native DAG execution. Capture products remain the upstream
+`Trace` and grouped `Op` records. See `docs/migration/split_3_x.md` and run
+`python examples/split_upstream3.py` for B=1/2/4/8, live parameters and a recut.
+External cost estimators use `torchlens.split.flops`; it delegates to the same
+capture formulas and rule registry that `graph_profile()` uses.
+
+`SplitRuntime.plan_optimizer_state_migration(partition, optimizers=optimizers)` returns an
+`OptimizerStateMigrationPlan` with `OptimizerStateMigration` entries. A supported plan permits
+`SplitRuntime.export_optimizer_state(optimizers=optimizers, plan=plan)` to produce an
+`OptimizerStateSnapshot` with `OptimizerStateTensor` payloads. Recut, then call
+`SplitRuntime.restore_optimizer_state(snapshot, optimizer_factories=factories)` on the target
+runtime to obtain an `OptimizerStateMigrationResult`. `OptimizerStateAdapter` plugins from
+`torchlens.split.optimizers` exchange `OptimizerState` records. See
+`docs/reference/split_state_migration.md` for runnable Torch and TensorFlow examples.

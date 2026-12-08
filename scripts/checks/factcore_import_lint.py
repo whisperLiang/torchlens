@@ -23,6 +23,10 @@ _RAW_COMPUTE_FIELDS = frozenset(
 #: else derives from torchlens.report._compute_truth's aggregation (or the
 #: FactCore compute face). Adding a row is a conscious, reviewed act.
 LICENSED_COMPUTE_READERS = {
+    "split/_capture_projection.py": (
+        "the sole capture-to-Split projection reads each upstream OpCost once; "
+        "Split graph costs preserve that authority without another FLOPs engine"
+    ),
     # The substrate itself: the ONE aggregation walk (costreport D1).
     "report/_compute_truth.py": "the canonical aggregation service (the one licensed walk)",
     # Producers: build/derive the fields they then re-read for verification.

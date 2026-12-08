@@ -632,10 +632,15 @@ class SiteDeltas:
             return f"{node}:{op.pass_number}"
         return node
 
+    def distance(self, op: Any, member: str) -> float | None:
+        """Return ``member``'s measured distance at ``op``'s site, if available."""
+
+        return self.values.get(self.key(op), {}).get(member)
+
     def value(self, op: Any, member: str) -> float:
         """Return ``member``'s distance at ``op``'s site, ``0.0`` when it has none."""
 
-        return float(self.values.get(self.key(op), {}).get(member, 0.0))
+        return self.distance(op, member) or 0.0
 
 
 def site_deltas(

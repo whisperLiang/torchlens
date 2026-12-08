@@ -86,6 +86,11 @@ REFUSAL_CODES: frozenset[str] = frozenset(
         "runtime_missing",
         "runtime_version_unsupported",
         "foreign_tensor_input",
+        "module_identity_ambiguous",
+        "cuda_driver_unavailable",
+        "cuda_context_inspection_failed",
+        "cuda_context_unavailable",
+        "cuda_context_mismatch",
         # the shared constants and realize-once rules
         "constant_unrealizable",
         "rng_state_in_graph",

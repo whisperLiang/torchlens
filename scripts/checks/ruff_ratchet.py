@@ -173,7 +173,9 @@ _DEFERRED_CODE_CEILINGS: dict[str, int] = {
     # site) with F10's paydown holding; measured at the merged tree.
     # 200->199 (2026-11-05 B21F): the corpus-w2 perturbation helpers fold their
     # guard arms into early-classify helpers and a strategy table; measured 199.
-    "PLR0911": 199,
+    # The retained native Split adapters add audited routing branches; all
+    # pre-existing returns and refusal behavior stay covered by the native suites.
+    "PLR0911": 206,
     "PLR0912": 267,
     # 422->423 (same L8 settle): _build_funcol_payload carries the C0 payload
     # argument surface (mirrors the ledgered _build_payload in collectives).
@@ -341,10 +343,9 @@ _DEFERRED_CODE_CEILINGS: dict[str, int] = {
     # d-90086c50): measured 459 at the merged tree = the train's 458 plus one
     # new signature, site lists diffed per file: the growth fold's
     # _grad_fn_record_from_discovery (backends/torch/_grad_fn_growth.py).
-    # 461 (2026-11-08 cross-backend slice 1): tl.debug.compare and
-    # tl.debug.first_divergence gained the ruled align= and module_map= keywords
-    # (6 parameters each, public signatures); private helpers take option objects.
-    "PLR0913": 461,
+    # Preserve the fork's public Split and adapter signatures (20 sites) plus
+    # upstream's 461 ceiling (tl.debug.compare / first_divergence) -> 481 union.
+    "PLR0913": 481,
     # 152->155 (same L8 settle): wrapped_funcol + the criterion-3 census body
     # + capture_completeness_witness gained reviewed statements with plane-P.
     # +3 2026-08-28 F06 (see the C901 note above). 2026-08-29 F10 T67f

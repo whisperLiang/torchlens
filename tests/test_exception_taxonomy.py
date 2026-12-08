@@ -1145,6 +1145,10 @@ _TAXONOMY_INTERNAL_ALLOWLIST: dict[str, str] = {
         "lookup); callers at load, fork and the reverse engine catch it and raise "
         "their own contracted error, never escapes"
     ),
+    "torchlens.split.errors.SplitError": "retained public Split catch hierarchy and structured context, documented in the glossary",
+    "torchlens.split.errors.SplitRequestError": "public Split request failure preserves ValueError lineage and the Split catch hierarchy",
+    "torchlens.split.errors.SplitBoundaryError": "public Split boundary ABI failure preserves the Split catch hierarchy and context",
+    "torchlens.split.errors.SplitUnsupportedError": "public native Split capability refusal preserves the Split catch hierarchy and context",
     # Metadata unpickler pre-scan control flow: private signals between the dry run and
     # the load path, never raised to a caller (the load path catches both and either runs
     # the pure-Python machine or refuses with the boundary's UnpicklingError).

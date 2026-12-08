@@ -415,6 +415,10 @@ TRACE_FIELD_OWNERSHIP: dict[str, str] = {
 #: ledger: a new undeclared attachment fails the gate, and enrolling one
 #: requires deleting its row here.
 TRACE_EXTERNAL_WRITE_EXEMPTIONS: dict[str, str] = {
+    "_mlx_observed_state_arrays": (
+        "mlx: exact live-array identity evidence for witnessed native state writes; "
+        "capture-only membership scratch, deleted by _drop_forward_only_state before return"
+    ),
     # --- Preview-backend capture scratch (mlx/paddle/tf/jax) ----------------
     # Each is written by its own backend during capture and read back by that
     # same backend; none is portable. The parity lanes own their relocation

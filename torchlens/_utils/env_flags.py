@@ -119,6 +119,12 @@ ENV_FLAG_REGISTRY: dict[str, EnvFlagSpec] = {
             ),
         ),
         EnvFlagSpec(
+            name="TORCHLENS_MODEL_CACHE",
+            kind="path",
+            reader="torchlens.split.profiles",
+            description="Overrides the directory used for cached model checkpoints.",
+        ),
+        EnvFlagSpec(
             name="TORCHLENS_CACHE_DIR",
             kind="path",
             reader="torchlens._capture_state_helpers",

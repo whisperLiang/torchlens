@@ -45,6 +45,7 @@ class TinygradProtocol(SpecBackedProtocol):
             refusal_codes=(
                 "trace_option_unsupported",
                 "module_identity_mode_unsupported",
+                "module_identity_ambiguous",
                 "explicit_seed_unsupported",
                 "runtime_missing",
                 "runtime_version_unsupported",

@@ -368,6 +368,137 @@ of tens of steps (cost grows faster than the step count). All episode names may 
 - The record is a report, not a final authority. It is saved with the trace and checked on load;
   a failed check raises an error.
 
+## Split execution
+
+**SplitGraph / prepare_graph / PartitionAnalysis**
+: `tl.split.prepare_graph(model, inputs, features=...)` captures and normalizes a graph
+  before a partition is selected. `graph.analyze(partition)` returns a `PartitionAnalysis`
+  without building segments; `graph.materialize(analysis)` binds an executable runtime.
+  The context and runtime share the same IR, ShapeProgram and bounded metadata caches.
+
+Construction uses `tl.split.prepare_graph` or `tl.split.prepare`. Capture, normalization,
+lowering and segment-construction helpers belong to their implementation modules and
+are not exported by `torchlens.split`.
+
+**SplitRequest / GraphPartition**
+: `GraphPartition(prefix_node_ids=frozenset(...))` is the sole split description. IDs are
+  canonical compute-value IDs from `graph.trace_graph.compute_nodes`. The planner checks
+  dependency closure, native-call atomicity, source/output ownership, effects and state.
+  `SplitRequest(partition, ...)` adds backend, features, validation and placement policies
+  when IDs are already known. `runtime.repartition(partition)` reuses the capture and
+  inherits current effective state. `graph.compute_dag()` exposes the existing native
+  calls for external placement; `dag.to_partition(call_ids)` expands them atomically. See
+  [Native split runtime](split_native_runtime.md).
+
+**ComputeDAG**
+: Frozen projection of existing `ReplayCall` records, with directed tensor-value data
+  edges, separate ordering-only effect edges, and minimal local-write co-location
+  groups. Sources and output markers are excluded; real operations on state remain.
+  Construction does not execute or capture the model. External algorithms choose
+  prefix calls, `to_partition()` expands complete native outputs, and the original
+  `analyze()` planner remains the authority for legality, aliases and state safety.
+
+**GraphProfile / BoundaryLayout**
+: Immutable static metadata from the captured graph and ShapeProgram. `graph_profile()` exposes
+  dependencies, `forward_flops`, heuristic `backward_flops`, and tensor/parameter costs, while `boundary_layout()` describes unique
+  crossing values. Unknown costs remain `None`; logical tensor bytes are not peak device memory.
+  `torchlens.split.flops` exposes the upstream cost authority to external schedulers:
+  `compute_forward_flops(func_name, output_shape, param_shapes, saved_args, saved_kwargs)`
+  returns a known operation count or `None`; `compute_backward_flops(func_name, forward_flops)`
+  returns the existing backward estimate. `ZERO_FLOPS_OPS` is the immutable zero-cost
+  vocabulary. `register_op_rule(op_name, flops_fn, mem_fn=None)` installs a custom rule;
+  `rule_revision()` changes when rules change, so a scheduler can invalidate its costs.
+
+**ParameterOwnership / StateMigrationPlan**
+: Stable named PyTorch and TensorFlow state identities, segment owners and recut changes, exposed by
+  `parameter_ownership()` and `plan_state_migration()`. `parameter_bindings()` maps those identities
+  to effective tensors for caller-owned optimizers. Migration planning does not move state or
+  step/reset an optimizer.
+
+**OptimizerStateMigration / OptimizerStateMigrationPlan**
+: An external optimizer transition on a captured training graph. `SplitRuntime.plan_optimizer_state_migration`
+  takes a target `partition` and source `optimizers`. The plan carries `backend`, `graph_id`,
+  `source_partition`, `target_partition`, `entries`, `unsupported_reasons` and `supported`. Every
+  `OptimizerStateMigration` names a `state_id`, `source_optimizer`, `target_optimizer`, `action` and
+  `slot_names`. Actions are `keep`, `transfer`, `initialize` and `unsupported`.
+
+**OptimizerStateSnapshot / OptimizerStateTensor / OptimizerState**
+: The immutable CPU handoff from `SplitRuntime.export_optimizer_state`, given `optimizers` and a
+  supported `plan`. `OptimizerStateSnapshot` has `schema_version`, `backend`, `graph_id`,
+  `source_partition`, `target_partition`, `entries`, `optimizers`, `adapter_names`, `parameter_specs`
+  and `checksum`. Each `OptimizerState` holds `optimizer_type`, `config`, `global_state`,
+  `expected_slots` and `slots`. `OptimizerStateTensor` has `state_id`, `slot_name`, `shape`, `dtype`,
+  `payload` and `checksum`. `OptimizerStateTensor.from_array` copies canonical CPU data for a slot.
+
+**OptimizerStateMigrationResult**
+: Fresh native `optimizers`, stable IDs of `restored_parameters`, counts of `restored_slots` and
+  `initialized_slots`, and a `migration_summary` of actions. `SplitRuntime.restore_optimizer_state`
+  validates a `snapshot` before reconstructing it. `optimizer_factories` provides constructors for
+  target owners that need one.
+
+**OptimizerStateAdapter / OptimizerFactory**
+: The optimizer plugin protocol in `torchlens.split.optimizers` with a unique `name`, a `supports`
+  predicate, `export_state`, `merge_config`, `validate_restore`, `build_optimizer` and `restore_state`.
+  `register_optimizer_adapter` adds a backend adapter and `get_optimizer_adapter` resolves a native
+  optimizer to its unique provider. An `OptimizerFactory` takes target parameters by stable ID and
+  verified configuration and builds a fresh optimizer. See the
+  [split optimizer migration reference](split_state_migration.md).
+
+**SplitFeatures**
+: The requested replay, training, boundary-cache, batch-axis, cross-device, and live-parameter
+  capabilities, plus diagnostic retention through `retain_trace`. A declared batch axis
+  identifies semantics, not a list of allowed batch sizes. `retain_trace=None` defaults to
+  compact Torch inference; `True` retains the complete diagnostic capture. Training and
+  non-Torch backends retain complete captures by default. Explicit `retain_trace=False` also
+  enables compact Torch training, retaining live execution state while releasing diagnostic data.
+
+**SplitModelProfile**
+: Pinned metadata for a real-model loader, checkpoint, and expected capabilities.
+
+**SplitGraphIR**
+: The normalized graph of values, operations, state, shape constraints, and boundary metadata
+  shared by split planning and replay lowering.
+
+**BoundarySchema / ReplayBoundary**
+: `BoundarySchema` describes one value crossing the split boundary (including its shape, dtype,
+  device, and alias group). `ReplayBoundary` carries concrete values and validates structural
+  compatibility, without asserting that model parameter values stayed unchanged.
+
+**SplitRuntime / prepare**
+: `tl.prepare(model, inputs, request)` produces a `SplitRuntime` that can replay the prepared
+  segments and explain their capabilities; the same entry point is available as
+  `tl.split.prepare(...)`. `runtime.retains_trace` discloses diagnostic retention;
+  `runtime.trace` refuses with `SplitUnsupportedError` when compact preparation discarded
+  the capture. `trace_graph`, `repartition(partition)`, and `with_placement()` remain available.
+  Analysis and materialization use the same `GraphPartition` planner as first preparation.
+  `runtime.train_suffix(..., microbatch_size=N)` adds Torch suffix microbatch training for
+  uneven logical batches. It zeroes a caller-owned optimizer once, accumulates each suffix
+  graph's gradients, and steps once. Mean-reduced losses use chunk-size weighting (`b_i / B`),
+  and boundary gradients are reconstructed in logical batch order for one `backward_prefix`
+  call. Tensor-leading-batch and nested target structures are sliced automatically; an
+  optional `target_slicer` handles task-specific containers. Unsupported backends refuse
+  explicitly rather than falling back to full-batch execution. See
+  [Split execution memory and microbatch training](split_memory.md) for loss assumptions,
+  target slicing, placement, and state-sharing rules.
+  Split refusals live in `torchlens.split.errors`: `SplitError`, `SplitRequestError`,
+  `SplitBoundaryError`, and `SplitUnsupportedError`. These exceptions
+  keep their own catch hierarchy, `code`, and structured `context`; they are not aliases
+  in the central `torchlens.errors` namespace.
+  Their shared constructor accepts optional `code=` to make the refusal's
+  machine-readable code explicit; omission retains the class's default code.
+  Invalid argument types use the upstream `ArgumentTypeError`, preserving
+  `TypeError` catches. `torchlens.split.adapters.torch.AutocastRestore(state)`
+  is the native autocast context manager used by Torch split calls and advanced
+  schedulers; `state` is the captured autocast-state mapping.
+  The capture uses the TorchLens `Trace`; its operations
+  retain the upstream grouped `op.call`, `op.graph`, `op.params` and `op.cost`
+  views. Split projection reads these records once and keeps its native replay
+  recipes and live state bindings. It does not add old fields to `Trace` or `Op`.
+
+**SplitVerificationStatus**
+: The declared verification level of a lowered split component: exact, region-verified,
+  unverified, unsupported, or environment-unavailable.
+
 ## Graph records
 
 **Op**: One executed callable invocation. Ops are the dataflow graph's nodes and have unique full labels
@@ -1203,7 +1334,9 @@ Before changing anything it raises one of these codes:
   decision. Solid edges carry token spans TorchLens checked, every other row is dashed, and
   `graph` must stay `"forward"`.
 - Diff: `graph="diff"` draws two members side by side, one node per op, coloured by `metric`
-  distance on the `on` field. Each pass of a layer that runs more than once is its own node with
+  distance on the `on` field. Both columns use the left member as the reference, so measured
+  left-column distances are zero. A missing measurement reads `delta=n/a`.
+  Each pass of a layer that runs more than once is its own node with
   its own distance (the per-pass rows of `Bundle.compare`). `members=(left, right)` names the two
   (default the baseline and the next member). Its defaults are `theme="paper"`, `"svg"` and a
   `bundle_diff` file, and it runs the comparison gate on the rendered pair only. `direction=`
@@ -1924,6 +2057,9 @@ former `peek` and `batched_extract` aliases are removed.)
 
 - `tl.pluck` returns the saved out for one layer, `tl.extract` for many layers (detached by
   default; `detach_saved_activations=False` returns graph-connected outs).
+- With `layers="all"`, `tl.extract` captures once and returns every saved tensor in trace
+  order. Keys use layer labels for single-pass layers, pass-qualified op labels for recurrent
+  layers, and the declared aliases for model outputs, such as `output_1`.
 - Both skip the capture when every requested name is an exact module address, the model is in
   eval mode and the input is one tensor or text on the model's device: one plain forward with a
   hook on each module returns the same tensors. A `tl.pluck` `stop_after=` that is also an exact
@@ -2476,6 +2612,8 @@ code outside the registry fails the backend's `c0_refusal_codes_registered` cell
 | `backward_capture_unsupported`, `fastlog_unsupported`, `interventions_unsupported`, `rng_replay_unsupported`, `streaming_unsupported`, `structure_only_capture_unsupported`, `validation_replay_unsupported`, `payload_materialization_unsupported`, `intermediate_derived_grads_unsupported` | the matching `BackendCapabilities` flag is `False` and the capability was requested; one code per flag |
 | `trace_option_unsupported` | a trace option outside the backend's `trace_options()` |
 | `module_identity_mode_unsupported`, `save_level_unsupported` | the requested mode or level is outside the backend's declared set |
+| `module_identity_ambiguous` | tinygrad set members cannot be assigned distinct stable module addresses; use an ordered container or distinct names |
+| `cuda_driver_unavailable`, `cuda_context_inspection_failed`, `cuda_context_unavailable`, `cuda_context_mismatch` | Paddle cannot inspect, enter or consistently bind the owning native CUDA context; the error identifies the driver operation or incompatible tensor contexts |
 | `explicit_seed_unsupported` | `seed=` on a backend that cannot seed its framework's random numbers |
 | `runtime_missing`, `runtime_version_unsupported` | the framework is not importable, or its version is outside the supported range |
 | `foreign_tensor_input` | an input leaf belongs to another framework |

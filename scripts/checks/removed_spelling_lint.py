@@ -26,10 +26,13 @@ Scope boundary (mirrors the removal ruling):
 
 from __future__ import annotations
 
+import ast
+import csv
 import re
 import subprocess
 import sys
 import tempfile
+from functools import cache
 from pathlib import Path
 
 from _harness import REPO_ROOT, run_checks
@@ -294,6 +297,10 @@ _NEEDLES: dict[str, tuple[str, ...]] = {
 #: The audited-legitimate ledger: path -> (groups | {"ALL"}, reason).
 #: Every row must still MATCH (a stale row fails the lint until pruned).
 _ALLOWED: dict[str, tuple[frozenset[str], str]] = {
+    "tests/test_checks_scripts.py": (
+        frozenset({"methods"}),
+        "negative plant proves removed Trace replay still trips beside canonical Split replay",
+    ),
     "tests/test_report_explain.py": (
         frozenset({"batch2_report"}),
         "pytest.raises absence pin: explain(format=...) is removed (defaults.7)",
@@ -465,6 +472,32 @@ def _tracked_scan_files() -> list[Path]:
     return [_REPO_ROOT / rel for rel in listing.splitlines() if _in_scan_scope(rel)]
 
 
+@cache
+def _split_replay_usage_rows() -> tuple[tuple[str, str], ...]:
+    """Read exact reviewed calls to the retained SplitRuntime method homonym.
+
+    Trace.replay remains removed. Each row names one concrete source line,
+    never an entire file or every method with that name. New lines still
+    trip until reviewed, including a Trace call in an existing Split file.
+    """
+
+    ledger = Path(__file__).with_name("split_replay_spellings.tsv")
+    with ledger.open(encoding="utf-8") as stream:
+        rows = tuple(csv.DictReader(stream, delimiter="\t"))
+    assert all(row["owner"] == "SplitRuntime.replay" for row in rows)
+    return tuple((row["file"], row["source"]) for row in rows)
+
+
+def _is_split_replay_usage(path: Path, line: str) -> bool:
+    """Recognize only a ledgered canonical call line in its reviewed file."""
+
+    try:
+        relative = path.resolve().relative_to(_REPO_ROOT).as_posix()
+    except ValueError:
+        return False
+    return (relative, line.strip()) in _split_replay_usage_rows()
+
+
 def _scan_file(path: Path, text: str) -> list[tuple[str, int, str]]:
     """Return (group, line_number, line) violations for one file's text."""
 
@@ -477,6 +510,12 @@ def _scan_file(path: Path, text: str) -> list[tuple[str, int, str]]:
             line_end = text.find("\n", match.start())
             line = text[line_start : line_end if line_end != -1 else len(text)]
             if group == "trace_flat" and _GROUPED_OPTION_LINE.search(line):
+                continue
+            if (
+                group == "methods"
+                and match.group().lstrip().startswith(".replay(")
+                and _is_split_replay_usage(path, line)
+            ):
                 continue
             line_number = text.count("\n", 0, match.start()) + 1
             violations.append((group, line_number, line.strip()))
@@ -666,9 +705,34 @@ def _check_lint_is_red_capable(tmp_path: Path) -> None:
     )
 
 
+def check_split_replay_usage_ledger_is_exact() -> None:
+    """Canonical homonym rows exist, stay unique and never cover removed Trace calls."""
+
+    rows = _split_replay_usage_rows()
+    assert len(rows) == len(set(rows)), "duplicate Split replay usage rows"
+    source = _REPO_ROOT / "torchlens/split/runtime.py"
+    cls = next(
+        node
+        for node in ast.parse(source.read_text()).body
+        if isinstance(node, ast.ClassDef) and node.name == "SplitRuntime"
+    )
+    assert any(isinstance(node, ast.FunctionDef) and node.name == "replay" for node in cls.body)
+    by_file: dict[str, set[str]] = {}
+    for relative, line in rows:
+        if relative not in by_file:
+            by_file[relative] = {
+                s.strip() for s in (_REPO_ROOT / relative).read_text().splitlines()
+            }
+        assert line in by_file[relative], f"stale Split replay row: {relative}: {line}"
+    planted = _REPO_ROOT / "examples/split_native_partition.py"
+    assert _scan_file(planted, "trace.replay(inputs)")
+    assert _scan_file(planted, "runtime.replay(unreviewed_inputs)")
+
+
 CHECKS = (
     check_no_removed_spelling_creeps_back,
     check_lint_is_red_capable,
+    check_split_replay_usage_ledger_is_exact,
 )
 
 

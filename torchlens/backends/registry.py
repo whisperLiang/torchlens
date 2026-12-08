@@ -47,8 +47,14 @@ default fake backend.
 JAX_BACKEND_NAME: Final[BackendName] = "jax"
 """Canonical registry name of the JAX backend."""
 
+MLX_BACKEND_NAME: Final[BackendName] = "mlx"
+"""Canonical registry name of the MLX backend."""
+
 TINYGRAD_BACKEND_NAME: Final[BackendName] = "tinygrad"
 """Canonical registry name of the tinygrad backend."""
+
+PADDLE_BACKEND_NAME: Final[BackendName] = "paddle"
+"""Canonical registry name of the Paddle backend."""
 
 CanHandleFn: TypeAlias = Callable[[object, object, dict[Any, Any] | None], bool]
 CaptureTraceFn: TypeAlias = Callable[..., Any]

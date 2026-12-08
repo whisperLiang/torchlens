@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
@@ -79,6 +80,7 @@ _PURE_REPLAY_ALLOWLIST = frozenset(_TEMPLATE_PERTURBATION_REASONS) | frozenset(
         "Sin",
         "Slice",
         "Softmax",
+        "Split",
         "Sqrt",
         "Square",
         "SquaredDifference",
@@ -793,21 +795,33 @@ def _replay_and_perturb_op(
     """
 
     try:
-        inputs = _rebuild_inputs(capture, ops_by_label, replacements={})
-        replayed = _replay_raw_op(capture, inputs)
-        saved = _saved_payload(op)
-        if not _payloads_close(replayed, saved):
-            return _REASON_REPLAY_MISMATCH
-        if capture.op_type != op.func_name:
-            return _REASON_REPLAY_MISMATCH
-        if capture.op_type in _TEMPLATE_PERTURBATION_REASONS:
-            return _REASON_REPLAYED
-        if _parent_perturbations_change_output(
-            capture=capture,
-            ops_by_label=ops_by_label,
-            saved_output=saved,
-        ):
-            return _REASON_REPLAYED
+        tf = _import_tensorflow()
+        expected_device = (
+            capture.output_tensor.device
+            if isinstance(capture.output_tensor, tf.Tensor)
+            else capture._output_device
+        )
+        with tf.device(expected_device) if expected_device else nullcontext():
+            inputs = _rebuild_inputs(capture, ops_by_label, replacements={})
+            replayed = _replay_raw_op(capture, inputs)
+            if expected_device and getattr(replayed, "device", None) != expected_device:
+                return _REASON_REPLAY_MISMATCH
+            saved = _saved_payload(op)
+            if not _payloads_close(replayed, saved):
+                return _REASON_REPLAY_MISMATCH
+            if (capture.op_type, capture.output_index) != (
+                op.func_name,
+                op.multi_output_index or 0,
+            ):
+                return _REASON_REPLAY_MISMATCH
+            if capture.op_type in _TEMPLATE_PERTURBATION_REASONS:
+                return _REASON_REPLAYED
+            if _parent_perturbations_change_output(
+                capture=capture,
+                ops_by_label=ops_by_label,
+                saved_output=saved,
+            ):
+                return _REASON_REPLAYED
         return _REASON_PERTURBATION
     except Exception:
         return _REASON_REPLAY_MISMATCH

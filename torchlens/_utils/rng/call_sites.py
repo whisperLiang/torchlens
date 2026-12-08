@@ -108,21 +108,17 @@ def _call_site_time_arg_proof(frame: Any, argcount: int, time_arg_index: int) ->
         )
         if call_position is None:
             return "unknown"
-        # Walk backward from the CALL instruction collecting exactly ``argcount``
-        # single-push argument loads, skipping any interposed call-bookkeeping
-        # opcode (``PRECALL`` on Python 3.11 -- see _CALL_BOOKKEEPING_OPNAMES).
-        # A fixed-width slice ending at ``call_position`` assumes the ``argcount``
-        # instructions immediately preceding CALL are all argument pushes, which
-        # is false on 3.11: ``PRECALL`` sits there instead of the real last
-        # argument instruction, starving the decode and misclassifying every
-        # held-alias call on that interpreter as "unknown" (grind-pyver R8).
+        # Python 3.11 inserts one PRECALL immediately before CALL. It is safe
+        # to cross only when its arity agrees with this call; arbitrary stack
+        # operations cannot establish which value reached the time argument.
         cursor = call_position - 1
+        if cursor >= 0 and instructions[cursor].opname in _CALL_BOOKKEEPING_OPNAMES:
+            if instructions[cursor].arg != argcount:
+                return "unknown"
+            cursor -= 1
         arg_instructions: list[Any] = []
         while cursor >= 0 and len(arg_instructions) < argcount:
             candidate = instructions[cursor]
-            if candidate.opname in _CALL_BOOKKEEPING_OPNAMES:
-                cursor -= 1
-                continue
             arg_instructions.append(candidate)
             cursor -= 1
         if len(arg_instructions) != argcount:

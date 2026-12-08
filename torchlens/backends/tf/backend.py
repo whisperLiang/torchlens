@@ -48,10 +48,12 @@ from .._options import (
     reject_unsupported_trace_options,
     resolve_optional_capture_field,
 )
+from .._output_containers import mark_preview_outputs
 from ..registry import BackendUnsupportedError, get_backend_spec
 from ._capture_hooks import after_forward, forward_hooks
 from ._grad_sites import arm_tf_grad_sites
 from ._halt import refuse_static_halt
+from ._tensor_probe import _is_tf_tensor
 from .funcgraph import capture_static_funcgraph
 from .interventions import finish_halt, run_wired_session, wire_eager_session
 from .modules import TFModuleTree, discover_tf_module_tree, tf_param_logs
@@ -374,7 +376,7 @@ class TFBackend:
         trace._tf_unresolved_producers = result.unresolved_producers
         trace._tf_init_op_labels = result.init_op_labels
         trace._tf_op_captures = result.op_captures
-        _mark_outputs(trace, result.output, session.producer_by_ref)
+        output_paths = _mark_outputs(trace, result.output, session.producer_by_ref, tf=tf)
         _reject_collapsed_graph_capture(result.op_type_counts)
         materialize_from_events(trace, trace.capture_events)
         after_forward(trace, session, hook_state, backward_ready=backward_ready)
@@ -383,6 +385,7 @@ class TFBackend:
         self._finish_trace(
             trace, module_tree, recurrence_detection=bool(trace._options_recurrence_detection)
         )
+        trace.modules["self"].calls[0].output_paths = output_paths
         if grad_options is not None:
             from .derived_grads import GradOptions, attach_tf_derived_grads
 
@@ -1062,35 +1065,20 @@ def _reject_collapsed_graph_capture(op_type_counts: Mapping[str, int]) -> None:
             )
 
 
-def _mark_outputs(trace: Trace, output: object, producer_by_ref: Mapping[object, str]) -> None:
-    """Mark final output-parent operations for a TensorFlow trace.
+def _mark_outputs(
+    trace: Trace, output: object, producer_by_ref: Mapping[object, str], *, tf: Any
+) -> tuple[tuple[Any, ...], ...]:
+    """Record native model-output occurrences on the upstream event journal."""
 
-    Parameters
-    ----------
-    trace
-        Trace with capture events.
-    output
-        Raw model output.
-    producer_by_ref
-        Tensor ref to producer label map.
+    def producer(tensor: Any) -> str | None:
+        """Resolve the eager identity without constructing TensorFlow operations."""
 
-    Returns
-    -------
-    None
-        Mutates output-layer event flags.
-    """
-
-    for tensor in _iter_output_tensors(output):
-        ref = getattr(tensor, "ref", None)
-        if not callable(ref):
-            continue
         try:
-            label = producer_by_ref.get(ref())
+            return producer_by_ref.get(tensor.ref())
         except TypeError:
-            continue
-        if label is None:
-            continue
-        mark_output_label(trace, label)
+            return None
+
+    return mark_preview_outputs(trace, output, partial(_is_tf_tensor, tf=tf), producer)
 
 
 def _mark_static_outputs(trace: Trace, output_label_raws: Sequence[str]) -> None:

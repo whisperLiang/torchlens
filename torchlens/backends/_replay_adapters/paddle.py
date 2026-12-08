@@ -47,6 +47,7 @@ from ..paddle.validation import (
     _value_at_path,
 )
 from ..paddle.wrappers import (
+    _C_OPS_CORE_OPS,
     _FUNCTIONAL_CORE_OPS,
     _TENSOR_CORE_METHODS,
     _TOP_LEVEL_CORE_OPS,
@@ -94,6 +95,7 @@ def _capturable(owner_name: str, prefix: str, names: set[str]) -> frozenset[str]
 ALLOWLIST: frozenset[str] = (
     _capturable("paddle", "", _TOP_LEVEL_CORE_OPS)
     | _capturable("paddle.nn.functional", "functional.", _FUNCTIONAL_CORE_OPS)
+    | _capturable("paddle._C_ops", "c_ops.", _C_OPS_CORE_OPS)
     | _capturable("paddle.Tensor", "tensor.", _TENSOR_CORE_METHODS)
     | frozenset(PADDLE_CONV_LAYER_OPS.values())
     | frozenset({PADDLE_CONSTANT_OP})
@@ -627,6 +629,8 @@ def _resolve_callable(op_identity: str) -> Any:
     name = op_identity
     if op_identity.startswith("functional."):
         owner, name = functional, op_identity.removeprefix("functional.")
+    elif op_identity.startswith("c_ops."):
+        owner, name = getattr(paddle, "_C_ops"), op_identity.removeprefix("c_ops.")
     elif op_identity.startswith("tensor."):
         owner, name = tensor_cls, op_identity.removeprefix("tensor.")
     original = wrappers._REGISTRY._originals.get((owner, name))

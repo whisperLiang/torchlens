@@ -51,6 +51,10 @@ PADDLE_RAISED_CODES: frozenset[str] = frozenset(
         PADDLE_REFUSAL_STOCHASTIC,
         PADDLE_REFUSAL_INPLACE,
         PADDLE_REFUSAL_RUNTIME_MODE,
+        "cuda_driver_unavailable",
+        "cuda_context_inspection_failed",
+        "cuda_context_unavailable",
+        "cuda_context_mismatch",
     }
 )
 

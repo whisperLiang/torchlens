@@ -12,6 +12,67 @@ from hashlib import blake2b
 from typing import Any, cast
 
 
+def _uop_argument_sources(uop: Any, edit_sites: Mapping[int, Any] | None = None) -> tuple[Any, ...]:
+    """Return call operands, excluding an unbound function or kernel body."""
+
+    target = edit_sites.get(id(uop), uop) if edit_sites else uop
+    sources = tuple(getattr(target, "src", ()) or ())
+    return sources[1:] if _uop_name(target) in {"FUNCTION", "CALL"} else sources
+
+
+def _uop_parent_paths(
+    uop: Any, labels: Mapping[int, str]
+) -> tuple[tuple[int | tuple[int, ...], str], ...]:
+    """Find tensor operands through native function and tuple containers."""
+
+    parents: list[tuple[int | tuple[int, ...], str]] = []
+    stack: list[tuple[tuple[int, ...], Any]] = [
+        ((index,), source) for index, source in reversed(tuple(enumerate(uop.src)))
+    ]
+    while stack:
+        path, source = stack.pop()
+        if (label := labels.get(id(source))) is not None:
+            parents.append((path[0] if len(path) == 1 else path, label))
+        elif (name := _uop_name(source)) in {"FUNCTION", "CALL", "TUPLE"}:
+            stack.extend(
+                ((*path, index), child)
+                for index, child in reversed(tuple(enumerate(source.src)))
+                if index != 0 or name not in {"FUNCTION", "CALL"}
+            )
+    return tuple(parents)
+
+
+def _uop_source_at_path(uop: Any, position: int | tuple[int, ...]) -> Any:
+    """Resolve a native operand occurrence, including non-tensor call containers."""
+
+    path = (position,) if isinstance(position, int) else position
+    if not isinstance(path, tuple) or not path:
+        raise ValueError(f"tinygrad parent arg position {position!r} is invalid.")
+    current = uop
+    for index in path:
+        sources = tuple(getattr(current, "src", ()) or ())
+        if not isinstance(index, int) or not 0 <= index < len(sources):
+            raise ValueError(f"tinygrad parent arg position {position!r} is invalid.")
+        current = sources[index]
+    return current
+
+
+def _replace_uop_source_at_path(uop: Any, position: int | tuple[int, ...], replacement: Any) -> Any:
+    """Bind one native operand by rebuilding only its immutable ancestor path."""
+
+    _uop_source_at_path(uop, position)
+    path = (position,) if isinstance(position, int) else position
+    ancestors = [uop]
+    for index in path[:-1]:
+        ancestors.append(ancestors[-1].src[index])
+    result = replacement
+    for parent, index in zip(reversed(ancestors), reversed(path), strict=True):
+        sources = list(parent.src)
+        sources[index] = result
+        result = parent.replace(src=tuple(sources))
+    return result
+
+
 def _unique_uops(outputs: Sequence[Any]) -> tuple[Any, ...]:
     """Return UOps reachable from outputs in topological order.
 
@@ -29,11 +90,17 @@ def _unique_uops(outputs: Sequence[Any]) -> tuple[Any, ...]:
     seen: set[int] = set()
     ordered: list[Any] = []
     for output in outputs:
-        for uop in cast(Any, output).uop.toposort():
+        stack = [(cast(Any, output).uop, False)]
+        while stack:
+            uop, expanded = stack.pop()
             if id(uop) in seen:
                 continue
-            seen.add(id(uop))
-            ordered.append(uop)
+            if expanded:
+                seen.add(id(uop))
+                ordered.append(uop)
+            else:
+                stack.append((uop, True))
+                stack.extend((source, False) for source in reversed(_uop_argument_sources(uop)))
     return tuple(ordered)
 
 
@@ -138,6 +205,8 @@ def _is_materializable_uop(uop: Any) -> bool:
     try:
         from tinygrad import Tensor
 
+        if uop.device is None:
+            return False
         tensor = Tensor(uop)
         tuple(tensor.shape)
         device = str(tensor.device)
@@ -223,7 +292,7 @@ def capture_source_memo(captures: Sequence[Any]) -> dict[int, str]:
 
     captured = {capture.label_raw for capture in captures}
     return source_memo(
-        capture.uop.src[position]
+        _uop_source_at_path(capture.uop, position)
         for capture in captures
         for position, label in capture.parent_arg_positions
         if label not in captured
@@ -309,8 +378,10 @@ def _data_flow_uops(
         if key not in materializable:
             materializable[key] = _is_materializable_uop(uop)
         if not materializable[key]:
+            if _uop_name(uop) in {"FUNCTION", "CALL", "TUPLE"}:
+                stack.extend(_uop_argument_sources(uop, edit_sites))
             continue
         kept.add(key)
         if key not in boundary_ids:
-            stack.extend(_src(uop, edit_sites or {}))
+            stack.extend(_uop_argument_sources(uop, edit_sites))
     return tuple(uop for uop in uops if id(uop) in kept)

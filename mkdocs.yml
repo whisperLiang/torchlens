@@ -98,7 +98,6 @@ exclude_docs: |
   /internal/
   /README.md
   /_perf_numbers.md
-  /_perf_numbers_provisional.md
   /_watch_perf_numbers.md
   /internal/agent-reference/architecture.md
   /internal/agent-reference/brainpipe-f20-spellings-documented-unstable.md
@@ -328,6 +327,13 @@ nav:
       - reference/transforms.md
       - reference/tviz.md
       - reference/weightsfree_capture.md
+      - migration/split_3_x.md
+      - reference/split_memory.md
+      - reference/split_native_runtime.md
+      - reference/split_runtime_acceptance.md
+      - reference/split_runtime_repairs.md
+      - reference/split_state_bindings.md
+      - reference/split_state_migration.md
       - Backends:
           - backends/jax.md
           - backends/mlx.md

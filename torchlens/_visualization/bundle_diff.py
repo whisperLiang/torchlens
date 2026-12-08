@@ -306,16 +306,13 @@ def _build_dot(
     right_unmatched = _unmatched_layers(bundle[right_name], paired_right_ids, include_unmatched)
     left_layers = [left_layer for left_layer, _right_layer in pairs] + left_unmatched
     right_layers = [right_layer for _left_layer, right_layer in pairs] + right_unmatched
-    values = _pair_delta_values(
-        pairs=pairs, left_name=left_name, right_name=right_name, deltas=deltas
-    )
-    max_delta = max(values) if values else 0.0
+    max_delta = _max_side_delta(deltas, (left_name, left_layers), (right_name, right_layers))
     _add_side_cluster(
         dot,
         layers=left_layers,
         side="clean",
         member_name=left_name,
-        compared_member_name=left_name,
+        metric_name=metric_name,
         deltas=deltas,
         max_delta=max_delta,
         unmatched_layer_ids={id(layer) for layer in left_unmatched},
@@ -326,7 +323,7 @@ def _build_dot(
         layers=right_layers,
         side="intervention",
         member_name=right_name,
-        compared_member_name=right_name,
+        metric_name=metric_name,
         deltas=deltas,
         max_delta=max_delta,
         unmatched_layer_ids={id(layer) for layer in right_unmatched},
@@ -407,39 +404,18 @@ def _metric_display_name(metric: str | Callable[[torch.Tensor, torch.Tensor], to
     return getattr(metric, "__name__", metric.__class__.__name__)
 
 
-def _pair_delta_values(
-    *,
-    pairs: list[tuple[Any, Any]],
-    left_name: str,
-    right_name: str,
-    deltas: SiteDeltas,
-) -> list[float]:
-    """Return member-specific delta values for color normalization.
+def _max_side_delta(deltas: SiteDeltas, *sides: tuple[str, list[Any]]) -> float:
+    """Return the largest measured delta among the nodes in the rendered columns."""
 
-    Parameters
-    ----------
-    pairs:
-        Aligned op pairs.
-    left_name:
-        Left member name.
-    right_name:
-        Right member name.
-    deltas:
-        Per-site metric values.
-
-    Returns
-    -------
-    list[float]
-        Non-negative delta values for both rendered members, each read at that
-        member's own op.
-    """
-
-    values = [
-        deltas.value(op, member_name)
-        for left_layer, right_layer in pairs
-        for op, member_name in ((left_layer, left_name), (right_layer, right_name))
-    ]
-    return [value for value in values if value >= 0.0]
+    return max(
+        (
+            value
+            for member_name, layers in sides
+            for layer in layers
+            if (value := deltas.value(layer, member_name)) >= 0.0
+        ),
+        default=0.0,
+    )
 
 
 def _select_pairs(
@@ -495,7 +471,7 @@ def _add_side_cluster(
     layers: list[Any],
     side: str,
     member_name: str,
-    compared_member_name: str,
+    metric_name: str,
     deltas: SiteDeltas,
     max_delta: float,
     unmatched_layer_ids: set[int],
@@ -513,8 +489,8 @@ def _add_side_cluster(
         Stable side key used in Graphviz node IDs.
     member_name:
         Bundle member represented by this side.
-    compared_member_name:
-        Member used for delta color values.
+    metric_name:
+        Name of the displayed metric.
     deltas:
         Per-site metric values.
     max_delta:
@@ -534,11 +510,11 @@ def _add_side_cluster(
             style="rounded",
         )
         for layer in layers:
-            value = deltas.value(layer, compared_member_name)
+            value = deltas.distance(layer, member_name)
             base = {
                 "label": _node_label(layer, value),
-                "tooltip": _node_title(member_name, layer, value),
-                "fillcolor": _delta_color(value, max_delta),
+                "tooltip": _node_title(member_name, layer, metric_name, value),
+                "fillcolor": _delta_color(value or 0.0, max_delta),
                 "color": _node_border_color(layer, unmatched_layer_ids),
                 "fontcolor": "#111111",
                 "shape": "box",

@@ -230,10 +230,11 @@ class _RecordingMLXBackend(MLXBackend):
         output: object,
         *,
         module_stack: tuple[ModuleFrame, ...] | None = None,
+        call_state: Any | None = None,
     ) -> Any:
         """Emit one event per array output of a wrapped call; return ``output``."""
 
-        del func
+        del func, call_state
         outputs = tuple(self._iter_arrays(output))
         if not outputs:
             return output

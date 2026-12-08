@@ -5,6 +5,16 @@
 
 <!-- version list -->
 
+## v3.0.3+split.2 (2026-12-07)
+
+### Changed
+
+- Rebase native Split Runtime (`torchlens.split`) and compatibility fixes onto
+  upstream `main` (`432eeeb7b`), preserving upstream's graduated non-PyTorch backends,
+  validators, replay adapters, and backward/RNG capture across all six backends.
+
+## Unreleased
+
 ### Added
 
 - **Backend validation**: JAX traces with a static `save=` selector keep unselected equation

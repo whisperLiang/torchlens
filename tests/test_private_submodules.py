@@ -33,6 +33,36 @@ TAUGHT = frozenset(
         "torchlens.intervention.stochastic",
         # Taught by the glossary and current-2-x-surface.md (Lead 3 ruling, 4 Nov 2026, item 12).
         "torchlens.recording.reducers",
+        # Retained public fork import paths, documented in split_native_runtime.md.
+        "torchlens.split.adapters",
+        "torchlens.split.api",
+        "torchlens.split.batch_probe",
+        "torchlens.split.batching",
+        "torchlens.split.boundary",
+        "torchlens.split.boundary_layout",
+        "torchlens.split.cache",
+        "torchlens.split.context",
+        "torchlens.split.errors",
+        "torchlens.split.flops",
+        "torchlens.split.frontier",
+        "torchlens.split.graph",
+        "torchlens.split.graph_profile",
+        "torchlens.split.ir",
+        # The optimizer migration extension API teaches this package path.
+        "torchlens.split.optimizers",
+        "torchlens.split.ownership",
+        "torchlens.split.pipeline",
+        "torchlens.split.placement",
+        "torchlens.split.planner",
+        "torchlens.split.profiles",
+        "torchlens.split.profiling",
+        "torchlens.split.program",
+        "torchlens.split.runtime",
+        "torchlens.split.shape",
+        "torchlens.split.shape_program",
+        "torchlens.split.state",
+        "torchlens.split.training",
+        "torchlens.split.validation",
     }
 )
 ROOT = Path(torchlens.__file__).parent

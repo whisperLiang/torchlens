@@ -9,6 +9,7 @@ from typing import Any
 
 from ... import _state
 from ..._ir.events import ModuleFrame
+from ._call_state import capture_mlx_call_state, is_mlx_split_capture_active
 from .interventions import _module_capture_op, apply_module_exit_and_record
 from .model_prep import MLXModuleTree
 
@@ -277,6 +278,7 @@ def _call_and_emit_guarded(
     original: Any,
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
+    state_sources: dict[Any, int],
 ) -> Any:
     """Run the original under the capture-depth guard and emit its op event."""
 
@@ -285,12 +287,33 @@ def _call_and_emit_guarded(
     # the wrapped operator dunders would otherwise log as ops.
     trace._mlx_capture_depth = getattr(trace, "_mlx_capture_depth", 0) + 1
     try:
+        call_state = capture_mlx_call_state(op_name, args, state_sources)
         output = original(*args, **kwargs)
+        if call_state.module_ref is not None:
+            from dataclasses import replace
+
+            from ._call_state import mlx_state_writes
+
+            call_state = replace(
+                call_state, state_writes=mlx_state_writes(call_state.module_ref, args[0])
+            )
         module_stack = tuple(getattr(trace, "_mlx_module_stack", ()))
         emit = getattr(backend, "emit_mlx_operation")
         # emit returns the effective output: intervention-replaced
         # leaves must be what the model consumes downstream.
-        return emit(trace, op_name, original, args, kwargs, output, module_stack=module_stack)
+        emit_args = (
+            (call_state.module_ref, *args[1:]) if call_state.module_ref is not None else args
+        )
+        return emit(
+            trace,
+            op_name,
+            original,
+            emit_args,
+            kwargs,
+            output,
+            module_stack=module_stack,
+            call_state=call_state,
+        )
     finally:
         trace._mlx_capture_depth -= 1
 
@@ -302,6 +325,7 @@ class _MLXWrapperRegistry:
         """Initialize an empty wrapper registry."""
 
         self._originals: dict[tuple[object, str], object] = {}
+        self._state_sources: dict[Any, int] = {}
         self._wrapped = False
 
     def wrap(self, backend: object, module_tree: MLXModuleTree | None = None) -> None:
@@ -354,6 +378,21 @@ class _MLXWrapperRegistry:
 
         for name in MLX_CORE_FUNCTION_OPS:
             self.wrap_attr(mx, name, backend, name)
+        if is_mlx_split_capture_active():
+            for name in (
+                "uniform",
+                "normal",
+                "bernoulli",
+                "randint",
+                "categorical",
+                "permutation",
+                "truncated_normal",
+                "gumbel",
+                "laplace",
+                "logistic",
+                "multivariate_normal",
+            ):
+                self.wrap_attr(mx.random, name, backend, f"random_{name}")
         fast = getattr(mx, "fast", None)
         if fast is not None:
             for name in MLX_FAST_FUNCTION_OPS:
@@ -437,6 +476,7 @@ class _MLXWrapperRegistry:
             self._wrapped = bool(self._originals)
             raise first_failure
         self._originals.clear()
+        self._state_sources.clear()
         self._wrapped = False
 
     def is_wrapped(self) -> bool:
@@ -506,7 +546,7 @@ class _MLXWrapperRegistry:
                     output = original(*args, **kwargs)
                 else:
                     output = _call_and_emit_guarded(
-                        trace, backend, capture_op, original, args, kwargs
+                        trace, backend, capture_op, original, args, kwargs, self._state_sources
                     )
                 return apply_module_exit_and_record(trace, backend, frame, output, module_tree)
             finally:

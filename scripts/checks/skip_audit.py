@@ -59,6 +59,10 @@ FULL_TEST_EXTRA_SENTINEL = "torch_geometric"
 # Every pytest.importorskip target in tests/ -> (tier, why that tier).
 # Keep sorted; the inventory test enforces exact set equality.
 IMPORTORSKIP_LEDGER: dict[str, tuple[str, str]] = {
+    "ultralytics": (
+        OPTIONAL_PREVIEW,
+        "optional native detection loss/model integration; executed in the Torch native model environment",
+    ),
     "IPython": (OPTIONAL_PREVIEW, "notebook extra"),
     "depyf": (OPTIONAL_PREVIEW, "depyf extra; real-package bridge leg in nightly.yml bridges-real"),
     "dialz": (OPTIONAL_PREVIEW, "dialz extra; real-package bridge leg in nightly.yml bridges-real"),
@@ -1058,6 +1062,15 @@ _CUDA_DARK = (
 )
 
 DEVICE_GATED_SKIPIF_LEDGER: dict[str, str] = {
+    "split/test_split_compact_runtime.py::test_compact_preparation_releases_cuda_activation_archive": "[2026-11-16] retained Split CUDA contract; executed on the two RTX A6000 native Torch worker, unavailable in CPU-only CI",
+    "split/test_split_compact_training.py::test_compact_training_cpu_cuda_gradient_handoff_and_update": "[2026-11-16] retained Split CUDA contract; executed on the two RTX A6000 native Torch worker, unavailable in CPU-only CI",
+    "split/test_split_memory_cuda.py::<pytestmark>": "[2026-11-16] retained Split CUDA contract; executed on the two RTX A6000 native Torch worker, unavailable in CPU-only CI",
+    "split/test_split_memory_lifetime.py::test_cuda_replay_peak_tracks_frontier_not_chain_length": "[2026-11-16] retained Split CUDA contract; executed on the two RTX A6000 native Torch worker, unavailable in CPU-only CI",
+    "split/test_split_microbatch_contract.py::test_cpu_prefix_cuda_suffix_microbatch_gradient_handoff": "[2026-11-16] retained Split CUDA contract; executed on the two RTX A6000 native Torch worker, unavailable in CPU-only CI",
+    "split/test_split_ownership.py::test_migration_reports_parameter_moves_and_prefix_buffer_ownership": "[2026-11-16] retained Split CUDA contract; executed on the two RTX A6000 native Torch worker, unavailable in CPU-only CI",
+    "split/test_split_profiling.py::test_profile_cuda_phases": "[2026-11-16] retained Split CUDA contract; executed on the two RTX A6000 native Torch worker, unavailable in CPU-only CI",
+    "split/test_split_profiling.py::test_profile_parameter_free_cross_device_synchronizes": "[2026-11-16] retained Split CUDA contract; executed on the two RTX A6000 native Torch worker, unavailable in CPU-only CI",
+    "split/test_split_state_dedup.py::test_same_source_on_distinct_devices_has_distinct_replicas": "[2026-11-16] retained Split CUDA contract; executed on the two RTX A6000 native Torch worker, unavailable in CPU-only CI",
     "test_extract_dataset_device.py::test_cuda_model_returns_cuda_results_in_memory": (
         "[2026-11-03] in-memory extract_dataset results stay on the model's device: "
         "the CUDA-resident result is only observable with a CUDA model; dark on "

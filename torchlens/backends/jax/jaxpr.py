@@ -2049,8 +2049,8 @@ def _jax_zero_tap_jvp(primals: tuple[Any, Any], tangents: tuple[Any, Any]) -> tu
 try:
     import jax
 
-    _jax_zero_tap_impl = jax.custom_jvp(lambda value, delta: value)
-    _jax_zero_tap_impl.defjvp(_jax_zero_tap_jvp)
+    (_tap := jax.custom_jvp(lambda value, delta: value)).defjvp(_jax_zero_tap_jvp)
+    _jax_zero_tap_impl: Callable[[Any, Any], Any] = _tap
 except Exception:  # pragma: no cover - import-time fallback for non-JAX environments.
 
     def _jax_zero_tap_impl(value: Any, delta: Any) -> Any:

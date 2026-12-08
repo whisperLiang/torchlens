@@ -11,7 +11,13 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from ... import _state
+from ._native_call_replay import (
+    _TF_REPLAY_PAUSED as _TF_REPLAY_PAUSED,
+    _native_output_slots as _native_output_slots,
+    _pause_tf_replay as _pause_tf_replay,
+    _prepare_native_call as _prepare_native_call,
+    _PreparedNativeCall as _PreparedNativeCall,
+)
 from .op_callback_capture import TFOpCapture
 
 
@@ -34,7 +40,7 @@ def _replay_raw_op(capture: TFOpCapture, inputs: Sequence[Any]) -> Any:
     replay = _raw_op_dispatch().get(capture.op_type)
     if replay is None:
         raise ValueError(f"op is not raw-op replayable: {capture.op_type}")
-    with _state.pause_logging():
+    with _pause_tf_replay():
         return replay(capture, inputs)
 
 
@@ -86,6 +92,7 @@ def _raw_op_dispatch() -> dict[str, Callable[[TFOpCapture, Sequence[Any]], Any]]
         "Reshape": lambda item, args: _raw(item).Reshape(tensor=args[0], shape=args[1]),
         "Rsqrt": lambda item, args: _raw(item).Rsqrt(x=args[0]),
         "Softmax": lambda item, args: _raw(item).Softmax(logits=args[0]),
+        "Split": _replay_split,
         "Sqrt": lambda item, args: _raw(item).Sqrt(x=args[0]),
         "Square": lambda item, args: _raw(item).Square(x=args[0]),
         "SquaredDifference": lambda item, args: _raw(item).SquaredDifference(
@@ -385,31 +392,29 @@ def _replay_mean(capture: TFOpCapture, inputs: Sequence[Any]) -> Any:
     )
 
 
+def _replay_split(capture: TFOpCapture, inputs: Sequence[Any]) -> Any:
+    """Replay one output slot of ``Split``."""
+    outputs = _raw(capture).Split(
+        axis=inputs[0], value=inputs[1], num_split=int(capture.attrs["num_split"])
+    )
+    return outputs[capture.output_index]
+
+
 def _replay_pool(capture: TFOpCapture, inputs: Sequence[Any]) -> Any:
-    """Replay ``MaxPool`` or ``AvgPool``.
-
-    Parameters
-    ----------
-    capture
-        Callback capture.
-    inputs
-        Rebuilt inputs.
-
-    Returns
-    -------
-    Any
-        Replayed output.
-    """
+    """Replay ``MaxPool`` or ``AvgPool``."""
 
     raw_op = getattr(_raw(capture), capture.op_type)
-    return raw_op(
-        input=inputs[0],
-        ksize=list(capture.attrs["ksize"]),
-        strides=list(capture.attrs["strides"]),
-        padding=_attr_str(capture.attrs["padding"]),
-        explicit_paddings=list(capture.attrs.get("explicit_paddings", [])),
-        data_format=_attr_str(capture.attrs.get("data_format", "NHWC")),
-    )
+    raw_data_format = capture.attrs.get("data_format")
+    kwargs: dict[str, Any] = {
+        "ksize": list(capture.attrs["ksize"]),
+        "strides": list(capture.attrs["strides"]),
+        "padding": _attr_str(capture.attrs["padding"]),
+        "data_format": "NHWC" if raw_data_format is None else _attr_str(raw_data_format),
+    }
+    if capture.op_type == "AvgPool":
+        return raw_op(value=inputs[0], **kwargs)
+    kwargs["explicit_paddings"] = list(capture.attrs.get("explicit_paddings") or [])
+    return raw_op(input=inputs[0], **kwargs)
 
 
 def _attr_str(value: Any) -> str:

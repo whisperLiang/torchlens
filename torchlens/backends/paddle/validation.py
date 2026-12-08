@@ -119,7 +119,10 @@ def _rebuild_inputs(capture: Any, ops_by_label: Mapping[str, Any]) -> RebuiltPad
 
     parent_values: dict[str, Any] = {}
     leaf_paths_by_parent: dict[str, list[tuple[Any, ...]]] = {}
-    param_inputs: Mapping[tuple[Any, ...], Any] = getattr(capture, "param_inputs", None) or {}
+    param_inputs: Mapping[tuple[Any, ...], Any] = {
+        **(getattr(capture, "buffer_inputs", None) or {}),
+        **(getattr(capture, "param_inputs", None) or {}),
+    }
     param_values: dict[tuple[Any, ...], Any] = {}
 
     def _rebuild_unlabeled(path: tuple[Any, ...]) -> Any:
@@ -508,9 +511,12 @@ def _capture_input_gap(capture: Any) -> tuple[str, str] | None:
 
     if _is_factory_or_source_capture(capture):
         return None
+    buffer_inputs = getattr(capture, "buffer_inputs", None) or {}
     for leaf in getattr(capture, "tensor_inputs", ()):
+        path = tuple(getattr(leaf, "path", ()))
+        if getattr(leaf, "buffer_address", None) is not None and path not in buffer_inputs:
+            return REASON_PARENT_PAYLOAD_MISSING, f"untraced buffer input at {path!r}"
         if getattr(leaf, "label", None) is None and not _is_known_param_leaf(capture, leaf):
-            path = tuple(getattr(leaf, "path", ()))
             return REASON_PARENT_PAYLOAD_MISSING, f"untraced tensor input at {path!r}"
     markers = tuple(getattr(capture, "capture_gap_markers", ()))
     if markers != ():
@@ -568,7 +574,10 @@ def _is_known_param_leaf(capture: Any, leaf: Any) -> bool:
 
     path = tuple(getattr(leaf, "path", ()))
     param_inputs = getattr(capture, "param_inputs", None) or {}
-    return getattr(leaf, "param_address", None) is not None and path in param_inputs
+    return (getattr(leaf, "param_address", None) is not None and path in param_inputs) or (
+        getattr(leaf, "buffer_address", None) is not None
+        and path in (getattr(capture, "buffer_inputs", None) or {})
+    )
 
 
 def _is_tensor_marker(value: Any) -> bool:

@@ -102,7 +102,7 @@ task cards, `docs/field-guide/task_cards.yaml`, by `tools/docs/build_agent_index
 
 ## Public surface map
 
-`torchlens.__all__` currently exposes 85 names. The most-used ones, grouped by job (this
+`torchlens.__all__` currently exposes 94 names. The most-used ones, grouped by job (this
 table is a selection, not the full list — read `torchlens.__all__` for that):
 
 | Job | Names |

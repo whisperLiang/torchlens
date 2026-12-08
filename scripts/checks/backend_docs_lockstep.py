@@ -34,6 +34,11 @@ if str(REPO_ROOT) not in sys.path:
     # conformance scorecard lives in ``tests/conformance`` and is imported by name.
     sys.path.insert(0, str(REPO_ROOT))
 
+import tests as _tests_pkg  # noqa: E402
+
+if str(REPO_ROOT / "tests") not in getattr(_tests_pkg, "__path__", []):
+    _tests_pkg.__path__.insert(0, str(REPO_ROOT / "tests"))
+
 import torchlens.backends as tl_backends  # noqa: E402
 from tests.conformance._scorecard import shipped_scorecard  # noqa: E402
 

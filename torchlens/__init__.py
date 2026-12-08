@@ -20,9 +20,19 @@ if _typing.TYPE_CHECKING:
     from ._data_classes.trace import Trace
 
 #: Released together with the io copy in _vocab/_package_version.py (test_version_coherence).
-__version__ = "3.0.3"
+__version__ = "3.0.3+split.2"
 
 _LAZY_ATTRS = {
+    "split": ("torchlens.split", None),
+    "BoundarySchema": ("torchlens.split", "BoundarySchema"),
+    "SplitFeatures": ("torchlens.split", "SplitFeatures"),
+    "SplitGraphIR": ("torchlens.split", "SplitGraphIR"),
+    "SplitModelProfile": ("torchlens.split", "SplitModelProfile"),
+    "SplitRequest": ("torchlens.split", "SplitRequest"),
+    "SplitVerificationStatus": ("torchlens.split", "SplitVerificationStatus"),
+    "ReplayBoundary": ("torchlens.split", "ReplayBoundary"),
+    "SplitRuntime": ("torchlens.split", "SplitRuntime"),
+    "prepare": ("torchlens.split", "prepare"),
     # Import cold-start laziness (rebaselined 2026-08-19): the former
     # eager import block (options/captured_run+ir/observers/quantities/errors
     # and their transitive chains) is fully deferred behind these rows -- the
@@ -348,6 +358,15 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
+    "BoundarySchema",
+    "SplitFeatures",
+    "SplitGraphIR",
+    "SplitModelProfile",
+    "SplitRequest",
+    "SplitVerificationStatus",
+    "ReplayBoundary",
+    "SplitRuntime",
+    "prepare",
     "trace",
     "draw",
     "release_model",

@@ -8,6 +8,15 @@ import warnings
 import torchlens
 
 TARGET_ALL = [
+    "BoundarySchema",
+    "SplitFeatures",
+    "SplitGraphIR",
+    "SplitModelProfile",
+    "SplitRequest",
+    "SplitVerificationStatus",
+    "ReplayBoundary",
+    "SplitRuntime",
+    "prepare",
     "trace",
     "draw",
     "release_model",

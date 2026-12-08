@@ -110,6 +110,11 @@ so the capture refuses typed `value_dependent_branch_unsupported` with that
 remedy. The meta input-IDs-only spelling (`input_kwargs={"input_ids": ...}`)
 works on every backend and discharges against a real ids-only run.
 
+Ordinary Torch captures keep the caller's device context active, including its
+factory placement and other function modes. A native Tensor operator forwarded
+through that context retains its original captured callable, so an equivalent
+forward under a CPU device context has the same structural digest.
+
 ## The evidence envelope
 
 Every structure-only capture carries ONE immutable envelope

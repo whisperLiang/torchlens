@@ -390,7 +390,7 @@ assert collisions == {
     # preprocessing child module is underscore-private.
     "postprocessing": [], "preprocessing": [],
     "report": [], "repgeom": [],
-    "receptive_field": [], "stats": [],
+    "receptive_field": [], "stats": [], "split": [],
     # C04: the transforms facade's children are all underscore-private.
     "transforms": [],
     "types": [],

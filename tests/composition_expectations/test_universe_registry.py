@@ -181,6 +181,33 @@ def test_raise_site_factory_closure_resolves_fixpoint() -> None:
     assert [(s.error_class, s.via_factory) for s in closed] == [("DeepError", "_outer")]
 
 
+def test_error_factories_with_the_same_name_keep_their_module_identity() -> None:
+    """Independent modules cannot change each other's refusal classification."""
+
+    trees = {}
+    for module, error in (("first", "FirstError"), ("second", "SecondError")):
+        trees.update(
+            _parse(
+                module,
+                f"""
+                class {error}(Exception):
+                    pass
+
+                def _refusal_for(reason):
+                    return {error}(reason)
+
+                def guard():
+                    raise _refusal_for("refused", code="test")
+                """,
+            )
+        )
+    sites = _censuses.raise_sites_in_tree(trees)
+    assert {(site.module, site.error_class) for site in sites} == {
+        ("first", "FirstError"),
+        ("second", "SecondError"),
+    }
+
+
 def test_raise_site_direct_code_kwarg_is_seen() -> None:
     """Coded direct raises census as coded; uncoded as uncoded."""
 

@@ -236,6 +236,9 @@ PACKAGE_LAYERS: dict[str, str] = {
 #: persistence-adjacent packages only (measured census 2026-08-27).
 TORCH_PRIVATE_LICENSED_PACKAGES: frozenset[str] = frozenset(
     {
+        # Split capture state and generated replay consume the same compat
+        # accessors as eager capture; no private capability probe is duplicated.
+        "split",
         # one-backward reads: attribution/onebackward gates on the
         # HAS_GRADIENT_EDGE / HAS_NODE_PREHOOK capability flags, which live
         # at the ONE sanctioned probe chokepoint (_utils/_torch_compat); the

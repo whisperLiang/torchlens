@@ -6283,3 +6283,19 @@ env: py3.10-torch2.13.0
 torch: 2.13.0+cpu
 source: 303ba9312d3159dc4da7467f065ecce62d757f36
 recorded: 2026-12-04T10:44:51Z
+---
+generator: scripts/regen_ledgers.py (producer static half)
+flag: none (deterministic ledger step)
+reason: ledger-owner regen at 432eeeb7b: static-scan moved
+env: py3.10-torch2.13.0
+torch: 2.13.0+cpu
+source: 432eeeb7bd084fa245d8e2c0121d0230778f1986
+recorded: 2026-12-07T11:22:35+00:00
+---
+generator: scripts/regen_ledgers.py (producer static half)
+flag: none (deterministic ledger step)
+reason: ledger-owner regen at 432eeeb7b: static-scan moved
+env: py3.10-torch2.13.0
+torch: 2.13.0+cpu
+source: 432eeeb7bd084fa245d8e2c0121d0230778f1986
+recorded: 2026-12-07T11:22:35+00:00

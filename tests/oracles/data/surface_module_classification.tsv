@@ -1,12 +1,20 @@
 name	classification
+BoundarySchema	declared
 Bundle	declared
 Edit	declared
 Layer	declared
 Op	declared
 Recipe	declared
 Recording	declared
+ReplayBoundary	declared
 Selection	declared
 Selector	declared
+SplitFeatures	declared
+SplitGraphIR	declared
+SplitModelProfile	declared
+SplitRequest	declared
+SplitRuntime	declared
+SplitVerificationStatus	declared
 Trace	declared
 add	declared
 add_noise	declared
@@ -78,6 +86,7 @@ pluck	declared
 positions	declared
 postprocessing	submodule
 preceded_by	declared
+prepare	declared
 preprocessing	submodule
 project_onto	declared
 project_out	declared
@@ -94,6 +103,7 @@ scale	declared
 sign	declared
 site	declared
 splice_module	declared
+split	submodule
 stable_across_passes	declared
 stats	declared
 steer	declared

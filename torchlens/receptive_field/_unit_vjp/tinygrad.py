@@ -78,12 +78,14 @@ class _TinygradReplayer:
         """Look up the operation by label and return its saved payload."""
         return self.saved(self._ops_by_raw[self._final_to_raw.get(label, label)])
 
-    def _replacements(self, op: Any, capture: Any, env: Mapping[str, Any]) -> dict[int, Any]:
+    def _replacements(
+        self, op: Any, capture: Any, env: Mapping[str, Any]
+    ) -> dict[int | tuple[int, ...], Any]:
         """Cone values by UOp source position, where the validator would bind a parent."""
 
         src = tuple(getattr(capture.uop, "src", ()) or ())
         positions = record_member(op, "parent_arg_positions", {}).get("args", {})
-        replacements: dict[int, Any] = {}
+        replacements: dict[int | tuple[int, ...], Any] = {}
         for position, label in positions.items():
             raw = self._final_to_raw.get(label, label)
             if raw not in env or not 0 <= position < len(src):

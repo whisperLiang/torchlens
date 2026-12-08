@@ -32,7 +32,11 @@ from torch.overrides import handle_torch_function, has_torch_function_unary  # n
 from ... import _state
 from ..._capture.arg_positions import _ensure_schema_tensor_position_corrections
 from ..._capture_state_helpers import _is_uninitialized_param
-from ..._constants import _get_torchvision_funcs, get_orig_torch_funcs
+from ..._constants import (
+    _get_torch_submodule_alias_funcs,
+    _get_torchvision_funcs,
+    get_orig_torch_funcs,
+)
 from ..._data_classes.internal_types import FuncExecutionContext
 from ..._errors import CaptureNotActiveError
 from ..._utils import _compiled_write_guard
@@ -131,7 +135,10 @@ from ._transform_wrappers import (  # noqa: F401  (re-exported by their pre-spli
 from ._user_grad_fn import grad_fn_read_refused
 from ._view_writeback import overlapping_labeled_aliases, view_mutation_propagation_enabled
 from ._warm_originals import originals_exposed
-from ._weightsfree_ctx import active_factory_device as _active_factory_device
+from ._weightsfree_ctx import (
+    _is_native_device_redispatch,
+    active_factory_device as _active_factory_device,
+)
 from ._wrappers_refusals import (
     _constructs_strict_subclass,
     _pauses_for_subclass_conversion,
@@ -319,10 +326,8 @@ def _recorded_func_name(namespace_name: str, attr_name: str) -> str:
 def _get_active_device() -> str | None:
     """Return the device from the innermost active ``DeviceContext``, or ``None``.
 
-    Walks the ``TorchFunctionMode`` stack in reverse (innermost first) to find
-    the most recently pushed ``DeviceContext``. This is the same device that
-    PyTorch's C dispatch would inject — but since our Python wrappers bypass
-    C dispatch, we must query it manually.
+    Walk the stack innermost first to find the device native dispatch would
+    inject into a factory call.
     """
     global _DeviceContext
     if _DeviceContext is None:
@@ -1125,6 +1130,10 @@ def torch_func_decorator(
     )
     needs_device_injection = func_name in _DEVICE_CONSTRUCTOR_NAMES
     is_unlogged_func = func_name in funcs_not_to_log
+    native_tensor_method = (
+        isinstance(func, (types.MethodDescriptorType, types.WrapperDescriptorType))
+        and func.__objclass__ in torch.Tensor.__mro__
+    )
     is_print_func = func_name in print_funcs
     is_boundary_func = func_name in BOUNDARY_NOTE_FUNC_NAMES  # an export or a file load
     is_host_constructor = func_name in HOST_CONSTRUCTOR_FUNC_NAMES
@@ -1196,15 +1205,22 @@ def torch_func_decorator(
         # Dynamo tracing a lifted operator entry compile sees data-free values (_tracing_pass).
         if _tracing_pass.hop_compile_depth and _tracing_pass.inside_hop_internal_compile():
             return func(*args, **kwargs)
-        # Ordered call fingerprint, counted identically with and without capture
-        # (unpaused owner-thread calls only; see ``_state.CallFingerprint``).
+        # Count unpaused owner-thread calls identically with and without capture.
         fingerprint = _state._call_fingerprint
+        logging_enabled = _state._logging_enabled
+        if (
+            native_tensor_method
+            and (fingerprint is not None or logging_enabled)
+            and (caller := sys._getframe(1)).f_code.co_name == "__torch_function__"
+        ):
+            device_redispatch = _is_native_device_redispatch(caller, wrapped_func)
+            if device_redispatch:
+                return func(*args, **kwargs)
         if fingerprint is not None and fingerprint_token is not None:
             fingerprint.note(fingerprint_token)
-        # ---- Fast path ---- (logging off: pass through; DeviceContext injection still runs for
-        # torch.device('meta') contexts). Op-logging is OWNER-thread-scoped, so a
+        # Fast path: pass through with device injection. Op-logging is owner-thread-scoped, so a
         # NON-owner thread's ops are never logged; its host escapes still meet the method belt.
-        if not _state._logging_enabled:
+        if not logging_enabled:
             # Deferred payload clones: pending aliases stay zero-copy for the process lifetime, so
             # the fast path carries the SAME pre-execution interception as the logging path: any
             # call that can write through a tensor argument first copies out pending aliases on
@@ -1363,22 +1379,10 @@ def torch_func_decorator(
             args
         )
 
-        # ---- Deferred-clone interception (clone-on-write) ----
-        # Any wrapped call that can WRITE through a tensor argument must first copy out pending
-        # deferred payload aliases sharing those storages — this runs BEFORE the mutation, so saved
-        # bytes stay capture-time exact. Triggers cover every wrapped mutation surface: in-place
-        # methods and augmented-assignment dunders (``mutates_receiver``),
-        # ``__setitem__``/``zero_``/``__delitem__``, mutating property setters, ``out=`` destinations,
-        # and ``inplace=True`` conveniences (``F.relu`` / ``F.dropout``) whose actual underscore
-        # mutation may run below this wrapper — including POSITIONALLY-passed ``inplace`` (torch's
-        # ``Hardswish.forward`` runs ``F.hardswish(input, self.inplace)``, and
-        # ``torch._C._nn.hardswish_`` below it is not a wrapped surface, so this wrapper is the ONLY
-        # interception point; missing it left stale pending aliases that tripped the belt at the next
-        # mutating call — the mobilenet_v3_small failure). NOT ``has_inplace_signature`` — that flag
-        # is true for EVERY dunder (``"__add__".endswith("_")``) and is only ever meaningful gated
-        # behind a same-object return. Storage-rebinding ``.data=`` writes no bytes but rides along
-        # via its property-setter signature — a spurious materialization is merely a wasted clone,
-        # never a correctness risk.
+        # Preserve deferred payloads before any possible write, including positional inplace=True
+        # (F.hardswish can call an unwrapped mutating kernel). Every dunder ends in "_", so only
+        # writes_args and the argument-aware checks model mutation here. The data setter may only
+        # rebind storage, in which case an early copy is harmless.
         if _COW_GATE.armed and (
             writes_args
             or "out" in kwargs
@@ -1429,7 +1433,7 @@ def torch_func_decorator(
         # TorchLens's own pre-call bookkeeping (RNG/autocast snapshots,
         # container registration).
         op_marker_tokens = _push_op_markers(trace, func_name, func_call_id)
-        func_exec_start = time.time()
+        func_exec_start = time.perf_counter()
         device_memory_before = None
         if getattr(trace, "track_device_memory", False):
             # Observe item 15; deferred: cycle _observe.
@@ -1493,7 +1497,7 @@ def torch_func_decorator(
                 from ._aten_capture import _record_mode_paused_interior
 
                 _record_mode_paused_interior(trace, owner_func_call_id=func_call_id)
-        func_exec_duration = time.time() - func_exec_start
+        func_exec_duration = time.perf_counter() - func_exec_start
         if device_memory_before is not None or getattr(trace, "track_device_memory", False):
             from ..._observe._device_memory import settle_op_bracket  # deferred: cycle _observe
 
@@ -2706,6 +2710,7 @@ def _wrap_torch_locked(
     install_torch_ops_call_recorders()
 
     if _state._is_decorated:
+        _decorate_torch_func_pairs(_get_torch_submodule_alias_funcs())
         install_autograd_wrappers()
         sweep_stale_belt_references()
         return

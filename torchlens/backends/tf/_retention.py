@@ -115,7 +115,11 @@ def retention_policy(session: Any) -> Callable[[Any], bool]:
     return lambda _op_capture: keep
 
 
-def release_live_tensors(op_capture: Any) -> Any:
+def release_live_tensors(
+    op_capture: Any,
+    *,
+    inputs: tuple[Any, ...] | None = None,
+) -> Any:
     """Return ``op_capture`` without its live output and producer-linked input tensors.
 
     Literal inputs (no producer and no source label) keep their tensor, since
@@ -123,12 +127,14 @@ def release_live_tensors(op_capture: Any) -> Any:
     its parent's saved payload.
     """
 
-    inputs = tuple(
-        item
-        if item.producer_label_raw is None and item.source_label_raw is None
-        else replace(item, tensor=None, ref_key=None)
-        for item in op_capture.inputs
-    )
+    if inputs is None:
+        inputs = tuple(
+            item
+            if (item.producer_label_raw is None and item.source_label_raw is None)
+            or item.source_kind == "resource"
+            else replace(item, tensor=None, ref_key=None)
+            for item in op_capture.inputs
+        )
     return replace(op_capture, output_tensor=None, inputs=inputs)
 
 

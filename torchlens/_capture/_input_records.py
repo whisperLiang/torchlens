@@ -79,9 +79,11 @@ def _get_op_nums_from_user_labels(
     special sentinel ``"all"`` (which ops through as-is).  Returns sorted
     unique raw operation numbers for refresh projection.
     """
+    if which_layers is None:
+        return []
     if which_layers == "all":
         return which_layers
-    elif which_layers in [None, "none", "None", "NONE", []]:
+    elif which_layers in ["none", "None", "NONE", []]:
         return []
 
     from .._selection.selectors import BaseSelector

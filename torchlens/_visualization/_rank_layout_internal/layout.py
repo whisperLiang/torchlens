@@ -925,7 +925,11 @@ def render_rank_layout(
         if not vis_save_only:
             _open_file_quietly(rendered_path)
     finally:
-        if render_succeeded and os.path.exists(source_path):
+        if (
+            render_succeeded
+            and os.path.abspath(source_path) != os.path.abspath(rendered_path)
+            and os.path.exists(source_path)
+        ):
             os.remove(source_path)
 
     return dot_source

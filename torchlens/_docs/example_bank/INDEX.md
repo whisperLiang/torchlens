@@ -5,7 +5,7 @@ format are in `README.md`. `op.md#op-facts` is the `### op-facts` heading in `op
 By name lists the 3 most focused examples first;
 `torchlens api-map --name NAME` prints the first one for a root name.
 
-475 examples, 1213 public names, 147 tasks.
+477 examples, 1223 public names, 148 tasks.
 
 ## By task
 
@@ -113,7 +113,7 @@ By name lists the 3 most focused examples first;
 | plot | layer.md#layer-show, op.md#op-show |
 | preprocessing | namespaces.md#namespaces-preprocessing |
 | probe | tasks.md#tasks-probe |
-| profile | namespaces.md#namespaces-bridge, trace.md#trace-profile |
+| profile | namespaces.md#namespaces-bridge, split.md#split-model-profile-and-verification, trace.md#trace-profile |
 | profiling | options.md#options-memory-probes, options.md#options-session-knobs |
 | provenance | op.md#op-injection-provenance |
 | rdm | tasks.md#tasks-rdm |
@@ -122,7 +122,7 @@ By name lists the 3 most focused examples first;
 | record | capture.md#capture-record-cheap, namespaces.md#namespaces-recording |
 | record-generation | tasks.md#tasks-record-generation, traps.md#traps-generate-kv-cache-wrong, traps.md#traps-generate-kv-cache-right |
 | record-many | tasks.md#tasks-record-many, toplevel.md#toplevel-classes-recording |
-| replay | layer.md#layer-call-records, op.md#op-arg-templates, op.md#op-saved-args, op.md#op-edge-records, options.md#options-save-args-rng, options.md#options-replay-knobs |
+| replay | layer.md#layer-call-records, op.md#op-arg-templates, op.md#op-saved-args, op.md#op-edge-records, options.md#options-save-args-rng, options.md#options-replay-knobs, split.md#split-prepare-and-execute |
 | reproducibility | options.md#options-name-seed |
 | rerun | trace.md#trace-run-rerun, trace.md#trace-run-transaction, trace.md#trace-replace-state-from, trace.md#trace-load-state-dict |
 | rsa | namespaces.md#namespaces-repgeom |
@@ -134,6 +134,7 @@ By name lists the 3 most focused examples first;
 | shared-module | module.md#module-shared-addresses, params.md#params-shared |
 | sites | namespaces.md#namespaces-inventory |
 | source | grad_fn.md#grad-fn-builtin-source, layer.md#layer-call-records, module.md#module-source-class-forward, module.md#module-source-init, module.md#module-source-absent, op.md#op-code-context, options.md#options-source-context |
+| split | split.md#split-prepare-and-execute, split.md#split-model-profile-and-verification |
 | state | module.md#module-attribute-writes, options.md#options-carry-state, params.md#params-buffer-writes, params.md#params-buffer-value-at |
 | stats | namespaces.md#namespaces-stats |
 | stats-dataset | tasks.md#tasks-stats-dataset |
@@ -1018,6 +1019,7 @@ By name lists the 3 most focused examples first;
 | `tl.backends.spec` | namespaces.md#namespaces-backends |
 | `tl.backends.specs` | namespaces.md#namespaces-backends |
 | `tl.between` | toplevel.md#toplevel-select-between |
+| `tl.BoundarySchema` | split.md#split-prepare-and-execute |
 | `tl.bridge` | namespaces.md#namespaces-bridge |
 | `tl.bridge.profiler` | namespaces.md#namespaces-bridge |
 | `tl.Bundle` | tasks.md#tasks-compare-runs, workflows.md#workflows-bundle-several-inputs, workflows.md#workflows-bundle-rank-edits (+1 more) |
@@ -1113,6 +1115,7 @@ By name lists the 3 most focused examples first;
 | `tl.postprocessing` | namespaces.md#namespaces-postprocessing |
 | `tl.postprocessing.list` | namespaces.md#namespaces-postprocessing |
 | `tl.preceded_by` | toplevel.md#toplevel-select-preceded-by |
+| `tl.prepare` | split.md#split-prepare-and-execute |
 | `tl.preprocessing` | namespaces.md#namespaces-preprocessing |
 | `tl.preprocessing.resolve` | namespaces.md#namespaces-preprocessing |
 | `tl.project_onto` | toplevel.md#toplevel-edit-project-onto |
@@ -1129,6 +1132,7 @@ By name lists the 3 most focused examples first;
 | `tl.repgeom` | namespaces.md#namespaces-repgeom |
 | `tl.repgeom.rdm` | tasks.md#tasks-rdm, namespaces.md#namespaces-repgeom |
 | `tl.replace_with` | toplevel.md#toplevel-edit-replace-with |
+| `tl.ReplayBoundary` | split.md#split-prepare-and-execute |
 | `tl.report` | namespaces.md#namespaces-report |
 | `tl.report.doctor` | tasks.md#tasks-doctor, namespaces.md#namespaces-report |
 | `tl.saturated` | toplevel.md#toplevel-saturated |
@@ -1138,6 +1142,13 @@ By name lists the 3 most focused examples first;
 | `tl.sign` | toplevel.md#toplevel-sign |
 | `tl.site` | toplevel.md#toplevel-select-site |
 | `tl.splice_module` | toplevel.md#toplevel-edit-splice-module |
+| `tl.split` | split.md#split-prepare-and-execute |
+| `tl.SplitFeatures` | split.md#split-prepare-and-execute |
+| `tl.SplitGraphIR` | split.md#split-prepare-and-execute |
+| `tl.SplitModelProfile` | split.md#split-model-profile-and-verification |
+| `tl.SplitRequest` | split.md#split-prepare-and-execute |
+| `tl.SplitRuntime` | split.md#split-prepare-and-execute |
+| `tl.SplitVerificationStatus` | split.md#split-model-profile-and-verification |
 | `tl.stable_across_passes` | toplevel.md#toplevel-stable-across-passes |
 | `tl.stats` | namespaces.md#namespaces-stats |
 | `tl.stats.aggregate` | tasks.md#tasks-stats-dataset |

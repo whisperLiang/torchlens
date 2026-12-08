@@ -411,6 +411,8 @@ happen.
 
 _CAPABILITY_PROBE_STATE = frozenset(
     {
+        ("torchlens/_utils/_torch_compat.py", "HAS_FLEX_GEMM"),
+        ("torchlens/_utils/_torch_compat.py", "HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION"),
         # Post-T80 census sweep (F42 reconcile): the tl.func-matching wrap
         # universe -- derived once from the installed wrapper layer on first
         # use, never varies while wrapped (F21).
@@ -742,6 +744,12 @@ dict would otherwise keep its whole subject graph alive.
 
 _PUBLIC_REGISTRATION_STATE = frozenset(
     {
+        # Caller registrations persist for the process; rule revision invalidates
+        # derived Split cost profiles when the one upstream rule registry changes.
+        ("torchlens/_capture/flops.py", "_rule_revision"),
+        ("torchlens/split/profiles.py", "_PROFILES"),
+        # Explicit backend optimizer adapter registrations last for the process.
+        ("torchlens/split/optimizers/registry.py", "_CUSTOM"),
         # tl.errors.quiet(*codes): the codes and the quiet-all flag in force; a
         # ``with`` block restores the prior values on exit, a bare call lasts the session.
         ("torchlens/errors/_base.py", "_QUIET_CODES"),

@@ -66,7 +66,6 @@ from .._finalize import (
     attach_object_module_logs_with_returns,
     finalize_single_pass_trace,
     join_module_address as _join_module_address,
-    mark_output_label,
     mirror_param_derived_grads,
     nearest_metadata_parent,
     normalize_op_module_calls,
@@ -77,6 +76,7 @@ from .._finalize import (
 from .._finalize_totals import _stamp_param_totals
 from .._invariants import run_metadata_invariants
 from .._options import MLX_PREVIEW_TRACE_OPTION_POLICY, reject_unsupported_trace_options
+from .._output_containers import mark_preview_outputs, output_container_spec
 from . import capabilities, wrappers
 from ._capture_disclosures import _disclose_compiled_attributes, _disclose_unfired_selectors
 from ._capture_hooks import MLXHookSession, forward_hooks, retain_backward_state
@@ -115,6 +115,7 @@ from ._tap_observers import (
     _MLXIntermediateTapObserver,
     _replace_mlx_array_leaves,
 )
+from .containers import iter_arrays_with_paths
 from .external_arrays import external_array_ids
 from .interventions import _match_live_sites, selector_matches_capture_context
 from .model_prep import (
@@ -376,6 +377,7 @@ def _drop_forward_only_state(trace: Trace) -> None:
     del trace._mlx_halt_selector
     del trace._mlx_param_ids
     del trace._mlx_external_arrays
+    del trace._mlx_observed_state_arrays
 
 
 def _stamp_param_logs(trace: Trace, module_tree: MLXModuleTree | None) -> None:
@@ -759,6 +761,10 @@ class MLXBackend:
         events: list[OpEvent] = []
         policy = self._capture_policy(session)
         output_by_site = tuple(output_sites)
+        output_paths = tuple(
+            path for _value, path in iter_arrays_with_paths(isolated_output, self.is_tensor)
+        )
+        container_spec = output_container_spec(isolated_output, self.is_tensor)
         for site_index, (output, reserved) in enumerate(
             zip(output_by_site, reserved_block, strict=True)
         ):
@@ -783,6 +789,8 @@ class MLXBackend:
                 policy=out_policy,
                 is_input=False,
                 fire_results=fire_results,
+                output_container_path=output_paths[site_index],
+                output_container_spec=container_spec,
             )
             events.append(event)
         return tuple(events)
@@ -955,6 +963,7 @@ class MLXBackend:
             frozenset(module_tree.param_address_by_id) if module_tree is not None else frozenset()
         )
         trace._mlx_external_arrays = external_array_ids(model, self.is_tensor)
+        trace._mlx_observed_state_arrays = {}
         trace._mlx_unwrapped_intermediates = 0
         trace._pre_forward_rng_states = None
         trace._options_seed = cast(int, seed) if seed is not None else random.randint(1, 4294967294)
@@ -1002,11 +1011,12 @@ class MLXBackend:
             self.finalize_forward_session(
                 trace, trace._raw_graph_ws, extra_values=tuple(self._iter_arrays(output))
             )
-            self._mark_outputs(trace, output)
+            output_paths = self._mark_outputs(trace, output)
             materialize_from_events(trace, trace.capture_events)
             delattr(trace, "capture_events")
             _stamp_param_logs(trace, module_tree if use_object_module else None)
             self._finish_trace(trace, module_tree if use_object_module else None)
+            trace.modules["self"].calls[0].output_paths = output_paths
             if halt_signal is not None:
                 self._restrict_halted_param_logs(trace)
             if grad_options is not None:
@@ -1461,6 +1471,7 @@ class MLXBackend:
         output: object,
         *,
         module_stack: tuple[ModuleFrame, ...] | None = None,
+        call_state: Any | None = None,
     ) -> Any:
         """Append one MLX operation event and return the effective output.
 
@@ -1485,6 +1496,10 @@ class MLXBackend:
             trace.capture_events = events
         # Closure constants are recorded first so a constant source op always
         # precedes the op that consumes it in raw order.
+        if call_state is not None:
+            for _path, value in call_state.state_writes:
+                trace._mlx_observed_state_arrays[id(value)] = value
+                trace._mlx_saved_payloads.append(value)
         self._record_closure_constants(trace, args, kwargs, events)
         reserved = events.reserve_label_block(op_name, len(outputs))
         func_call_id = events.func_call_id_counter + 1
@@ -1558,6 +1573,10 @@ class MLXBackend:
             kwarg_leaf_labels=kwarg_leaf_labels,
             interventions=intervention_slots,
             appliers=intervention_appliers,
+            module_ref=None if call_state is None else call_state.module_ref,
+            source_ids=() if call_state is None else call_state.source_ids,
+            rng_state=None if call_state is None else call_state.rng_state,
+            state_writes=() if call_state is None else call_state.state_writes,
         )
         op_captures.append(capture)
         # Independent replay inventory: the validation oracle's denominator.
@@ -1670,26 +1689,21 @@ class MLXBackend:
     def _label_source_arrays(self, trace: Trace, args: list[Any], kwargs: dict[Any, Any]) -> None:
         """Emit resolvable input source events for MLX source arrays."""
 
-        for index, arg in enumerate(args):
-            if self.is_tensor(arg):
-                label = f"input.arg_{index}"
-                self.tensor_store.set_label(arg, label)
-                raw_index = trace.capture_events.raw_layer_counter + 1
-                trace.capture_events.raw_layer_counter = raw_index
-                trace.capture_events.append(
-                    self._build_source_event(trace, arg, self._input_reservation(label, raw_index))
-                )
-        for key, value in kwargs.items():
-            if self.is_tensor(value):
-                label = f"input.{key}"
-                self.tensor_store.set_label(value, label)
-                raw_index = trace.capture_events.raw_layer_counter + 1
-                trace.capture_events.raw_layer_counter = raw_index
-                trace.capture_events.append(
-                    self._build_source_event(
-                        trace, value, self._input_reservation(label, raw_index)
-                    )
-                )
+        sources = [
+            (value, f"input.arg_{'.'.join(str(part) for part in path)}")
+            for value, path in iter_arrays_with_paths(tuple(args), self.is_tensor, sort_dict=True)
+        ]
+        for key in sorted(kwargs, key=repr):
+            for value, path in iter_arrays_with_paths(kwargs[key], self.is_tensor, sort_dict=True):
+                suffix = ".".join(str(part) for part in path)
+                sources.append((value, f"input.{key}.{suffix}" if suffix else f"input.{key}"))
+        for value, label in sources:
+            self.tensor_store.set_label(value, label)
+            raw_index = trace.capture_events.raw_layer_counter + 1
+            trace.capture_events.raw_layer_counter = raw_index
+            trace.capture_events.append(
+                self._build_source_event(trace, value, self._input_reservation(label, raw_index))
+            )
 
     def _capture_policy(self, session: Any) -> CapturePolicy:
         """Return the MLX capture policy for one event (none under structure-only)."""
@@ -1825,7 +1839,11 @@ class MLXBackend:
         for value in kwargs.values():
             leaves.extend(self._iter_arrays(value))
         for leaf in leaves:
-            if self.tensor_store.get_label(leaf) is not None or id(leaf) in param_ids:
+            if (
+                self.tensor_store.get_label(leaf) is not None
+                or id(leaf) in param_ids
+                or trace._mlx_observed_state_arrays.get(id(leaf)) is leaf
+            ):
                 continue
             if id(leaf) not in external:
                 trace._mlx_unwrapped_intermediates = trace._mlx_unwrapped_intermediates + 1
@@ -1879,6 +1897,8 @@ class MLXBackend:
         policy: CapturePolicy,
         is_input: bool,
         fire_results: tuple[FireResult, ...] = (),
+        output_container_path: tuple[object, ...] = (),
+        output_container_spec: Any | None = None,
     ) -> OpEvent:
         """Build one topology-complete MLX operation event."""
 
@@ -1936,9 +1956,9 @@ class MLXBackend:
                 detach_saved_activations=bool(session._options_detach_saved_activations),
                 visualizer_path=None,
                 multi_output_index=None,
-                in_multi_output=False,
-                container_path=(),
-                container_spec=None,
+                in_multi_output=bool(output_container_path),
+                container_path=output_container_path,
+                container_spec=output_container_spec,
                 child_versions=(),
             ),
             templates=ArgTemplateRef(
@@ -2029,7 +2049,7 @@ class MLXBackend:
                     _add(label, key, "kwarg")
         return (tuple(edges), {"args": arg_positions, "kwargs": kwarg_positions}, tuple(edge_uses))
 
-    def _mark_outputs(self, trace: Trace, output: object) -> None:
+    def _mark_outputs(self, trace: Trace, output: object) -> tuple[tuple[object, ...], ...]:
         """Mark final output-parent operations and settle the unwrapped-op gap."""
 
         unlabeled = 0
@@ -2038,10 +2058,11 @@ class MLXBackend:
             if label is None:
                 unlabeled += 1
                 continue
-            mark_output_label(trace, label)
+        paths = mark_preview_outputs(trace, output, self.is_tensor, self.tensor_store.get_label)
         intermediates = int(trace.__dict__.pop("_mlx_unwrapped_intermediates", 0))
         if unlabeled or intermediates:
             self._settle_unwrapped_gap(trace, unlabeled, intermediates)
+        return paths
 
     def _settle_unwrapped_gap(self, trace: Trace, outputs: int, intermediates: int) -> None:
         """Flag or refuse a capture that used an op no wrapper saw.

@@ -48,8 +48,9 @@ class TinygradUOpCapture:
     uop: Any
     op_name: str
     parent_labels: tuple[str, ...]
-    parent_arg_positions: tuple[tuple[int, str], ...]
+    parent_arg_positions: tuple[tuple[int | tuple[int, ...], str], ...]
     payload_snapshot: Any
+    live_tensor: Any | None = None
     edit: Callable[[Any], Any] | None = None
     retention: str = RETENTION_FULL
     _initializer: tuple[Any, Any] | None = None

@@ -82,6 +82,17 @@ pytest_plugins = [
 # ``pytest_configure`` before test modules import these constants.
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Let mutation campaigns keep capture setup inside attributable test calls."""
+
+    parser.addoption(
+        "--no-capture-prewarm",
+        action="store_true",
+        default=False,
+        help="Disable the optional capture warmup for isolated mutation campaigns.",
+    )
+
+
 @pytest.fixture
 def root_edits_in_place():
     """Opt one test into editing root traces in place.
@@ -198,7 +209,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "filterwarnings",
         "default:tracing runs the model's REAL forward.*:UserWarning:torchlens(\\.|$)",
     )
-    if not config.option.collectonly and not golden_update_armed:
+    if (
+        not config.option.collectonly
+        and not golden_update_armed
+        and not config.getoption("--no-capture-prewarm")
+    ):
         import warnings as _warnings
 
         import torchlens as _tl

@@ -73,6 +73,15 @@ class MLXOpCapture:
         used by replay to reproduce the declared substitution. Never part of
         the fingerprint; a record whose declared interventions lack a
         matching applier fails closed.
+    module_ref:
+        Pre-call native module structure used to rebuild split execution state.
+    source_ids:
+        Live array identities mapped to stable capture-local state identities.
+    rng_state:
+        Pre-call evaluated PRNG keys for random calls, restored only in scoped replay.
+    state_writes:
+        Array replacements witnessed within the native module call. Validation
+        recomputes their paths and values from the pre-call module snapshot.
     """
 
     labels_raw: tuple[str, ...]
@@ -85,6 +94,10 @@ class MLXOpCapture:
     kwarg_leaf_labels: dict[str, tuple[str | None, ...]] = field(default_factory=dict)
     interventions: tuple[tuple[int, str], ...] = ()
     appliers: tuple[tuple[int, Any], ...] = ()
+    module_ref: Any = None
+    source_ids: tuple[tuple[int, int], ...] = ()
+    rng_state: tuple[Any, ...] | None = None
+    state_writes: tuple[tuple[tuple[object, ...], Any], ...] = ()
 
 
 def build_capture_template(
@@ -222,11 +235,17 @@ def _perturb_candidates(value: Any) -> tuple[Any, ...]:
         # A replay that ignores its argument stays UNPROVED under every one.
         magnitude = float(np.max(np.abs(value_np))) + 1.0 if value_np.size else 1.0
         shift = mx.array(magnitude, dtype=value.dtype)
+        # Normalization can be invariant to every uniform shift and positive
+        # scale above. A bounded spatial pattern tests its actual data
+        # dependence without exempting an argument-insensitive replay.
+        pattern = (mx.arange(value_np.size) % 17).reshape(value.shape).astype(value.dtype)
         return (
             value + mx.array(0.5, dtype=value.dtype),
             value * 2,
             value + shift,
             value - shift,
+            value + pattern,
+            -value,
         )
     if value_np.dtype.kind in ("i", "u"):
         return (value + 1, mx.zeros_like(value))

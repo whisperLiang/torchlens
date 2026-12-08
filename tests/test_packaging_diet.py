@@ -438,7 +438,7 @@ def test_changelog_keeps_the_release_tools_insertion_flag() -> None:
     assert not re.search(r"^## v\d", above, flags=re.MULTILINE), (
         "a release entry sits above the flag"
     )
-    newest = re.search(r"^## v(\d+\.\d+\.\d+) ", below, flags=re.MULTILINE)
+    newest = re.search(r"^## v(\d+\.\d+\.\d+(?:\+[A-Za-z0-9.-]+)?) ", below, flags=re.MULTILINE)
     version = re.search(r'^version = "([^"]+)"', pyproject_text, flags=re.MULTILINE)
     assert newest and version, "no release entry below the flag, or no project version"
     assert newest.group(1) == version.group(1), (

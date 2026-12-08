@@ -60,7 +60,6 @@ from .._finalize import (
     attach_function_root_module,
     attach_object_module_logs_with_returns,
     finalize_single_pass_trace,
-    join_module_address as _join_module_address,
     mirror_param_derived_grads,
     module_source_metadata as _module_source_metadata,
     new_preview_function_trace,
@@ -107,6 +106,12 @@ from ._fused_replay import (
     _saved_single_output,
     _source_matches_payload,
 )
+from ._live_tensors import live_tinygrad_buffer_tensors_by_uop, live_tinygrad_tensors_by_uop
+from ._module_discovery import (
+    _is_tinygrad_module_like,
+    _iter_tinygrad_model_leaves,
+    _iter_tinygrad_tensor_attrs,
+)
 from ._module_tree import (
     _ACTIVE_TINYGRAD_MODULE_STACK,
     TinygradModuleFrame,
@@ -128,7 +133,16 @@ from ._rules import (
     refuse_constant_unrealizable,
 )
 from ._source_lines import SourceLineRecorder
-from ._uop_graph import _data_flow_uops, _op_func_name, _unique_uops, _uop_name, _uop_signature
+from ._uop_graph import (
+    _data_flow_uops,
+    _op_func_name,
+    _replace_uop_source_at_path,
+    _unique_uops,
+    _uop_name,
+    _uop_parent_paths,
+    _uop_signature,
+    _uop_source_at_path,
+)
 
 
 @dataclass(frozen=True)
@@ -207,7 +221,8 @@ def _uop_capture(
         op_name=op_name,
         parent_labels=tuple(edge.parent_label_raw for edge in parents),
         parent_arg_positions=tuple(
-            (cast(int, edge.arg_position), edge.parent_label_raw) for edge in parents
+            (cast(int | tuple[int, ...], edge.arg_position), edge.parent_label_raw)
+            for edge in parents
         ),
         payload_snapshot=payload,
     )
@@ -485,6 +500,11 @@ class TinygradBackend:
             save_transformed_output=cast(str | bool, save_transformed_output),
         )
         preexisting_uops = live_tensor_uops()  # model state, not forward values
+        live_tensors = live_tinygrad_tensors_by_uop(model)
+        live_sources = {
+            **live_tensors,
+            **live_tinygrad_buffer_tensors_by_uop(live_tensors, module_tree),
+        }
         output, observed_ops, observed_module_stacks, _pinned_uops = self._run_observed_forward(
             model, args, module_tree if use_object_module else None
         )
@@ -502,6 +522,9 @@ class TinygradBackend:
         tree = module_tree if use_object_module else None
         captures = self._emit_uop_graph(
             trace, realized, uop_labels, (observed_ops, observed_module_stacks, tree)
+        )
+        captures = tuple(
+            replace(capture, live_tensor=live_sources.get(id(capture.uop))) for capture in captures
         )
         self._mark_output_events(trace, outputs, uop_labels, captures, realized.output_uops)
         _stamp_param_logs(trace, module_tree if use_object_module else None)
@@ -861,9 +884,8 @@ class TinygradBackend:
         observed_ops, observed_module_stacks, module_tree = observed
         op_name = _uop_name(uop)
         parents = tuple(
-            ParentEdge(parent_label_raw=label, arg_position=index, _edge_use="arg")
-            for index, src in enumerate(getattr(uop, "src", ()) or ())
-            if (label := uop_labels.get(id(src))) is not None
+            ParentEdge(parent_label_raw=label, arg_position=position, _edge_use="arg")
+            for position, label in _uop_parent_paths(uop, uop_labels)
         )
         param_refs = _param_refs_for_uop(model_uop, module_tree)
         constant_kind = constant_kind_for_uop(
@@ -1528,7 +1550,7 @@ class TinygradBackend:
         self,
         capture: TinygradUOpCapture,
         ops_by_raw_label: Mapping[str, Any],
-        replacements: Mapping[int, Any] | None = None,
+        replacements: Mapping[int | tuple[int, ...], Any] | None = None,
         hidden_outputs_by_label: Mapping[str, Any] | None = None,
         fused: _FusedInputs | None = None,
     ) -> Any:
@@ -1551,7 +1573,7 @@ class TinygradBackend:
             Realized tinygrad tensor replay output.
         """
 
-        src = list(getattr(capture.uop, "src", ()) or ())
+        replay_uop = capture.uop
         graph_positions, parent_labels = _raw_parent_bindings(
             ops_by_raw_label[capture.label_raw], ops_by_raw_label
         )
@@ -1560,30 +1582,29 @@ class TinygradBackend:
         positioned_labels = {label for label in graph_positions.values() if isinstance(label, str)}
         if positioned_labels != set(parent_labels):
             raise ValueError("tinygrad trace parent labels and parent_arg_positions disagree.")
-        if tuple(sorted(graph_positions.items())) != tuple(sorted(capture.parent_arg_positions)):
+        if graph_positions != dict(capture.parent_arg_positions):
             raise ValueError("tinygrad trace parent_arg_positions changed after capture.")
         for position, parent_label in graph_positions.items():
-            if not isinstance(position, int) or position < 0 or position >= len(src):
-                raise ValueError(f"tinygrad trace parent arg position {position!r} is invalid.")
+            original = _uop_source_at_path(capture.uop, position)
             parent_op = ops_by_raw_label[parent_label]
             parent_value = _saved_single_output(parent_op, hidden_outputs_by_label)
-            if _source_matches_payload(src[position], parent_value):
-                original = src[position]
-                src[position] = parent_value.to(original.device).uop
+            if _source_matches_payload(original, parent_value):
+                bound = parent_value.to(original.device).uop
                 if fused is not None:
-                    src[position] = fused.expressions.get(parent_label, src[position])
+                    bound = fused.expressions.get(parent_label, bound)
                     if original in fused.initializers:
                         initializer = fused.initializers[original]
                         if not _payloads_close(self._tensor_from_uop(initializer), parent_value):
                             raise ValueError(
                                 "tinygrad initialized parent differs from its sampled value."
                             )
-                        src[position] = initializer
+                        bound = initializer
+                replay_uop = _replace_uop_source_at_path(replay_uop, position, bound)
         for position, replacement in (replacements or {}).items():
-            if position < 0 or position >= len(src):
-                raise ValueError(f"tinygrad perturbation position {position!r} is invalid.")
-            src[position] = replacement.to(capture.uop.src[position].device).uop
-        replay_uop = capture.uop.replace(src=tuple(src))
+            original = _uop_source_at_path(capture.uop, position)
+            replay_uop = _replace_uop_source_at_path(
+                replay_uop, position, replacement.to(original.device).uop
+            )
         if fused is not None:
             return self._tensor_from_uop(replay_uop)
         return self._realized_copy(self._tensor_from_uop(replay_uop))
@@ -2065,106 +2086,10 @@ def _iter_tinygrad_module_children(module: Any, address: str) -> list[tuple[str,
     """
 
     children: list[tuple[str, Any]] = []
-    for name, value in getattr(module, "__dict__", {}).items():
-        if name.startswith("_") or not callable(value):
-            continue
+    for path, value in _iter_tinygrad_model_leaves(module, address):
         if _is_tinygrad_module_like(value):
-            children.append((_join_module_address(address, name), value))
+            children.append((path, value))
     return children
-
-
-def _iter_tinygrad_tensor_attrs(module: Any, address: str) -> list[tuple[str, Any]]:
-    """Return direct tinygrad tensor attributes for one object.
-
-    Parameters
-    ----------
-    module
-        Candidate module object.
-    address
-        TorchLens module address.
-
-    Returns
-    -------
-    list[tuple[str, Any]]
-        Parameter address and tensor pairs.
-    """
-
-    return [
-        (_join_module_address(address, name), value)
-        for name, value in getattr(module, "__dict__", {}).items()
-        if not name.startswith("_") and _is_tinygrad_tensor(value)
-    ]
-
-
-def _is_tinygrad_module_like(value: Any) -> bool:
-    """Return whether ``value`` is a tinygrad module-like callable object.
-
-    Parameters
-    ----------
-    value
-        Candidate object.
-
-    Returns
-    -------
-    bool
-        True when the object matches the tinygrad module discovery heuristic.
-    """
-
-    if inspect.isfunction(value) or inspect.ismethod(value) or not callable(value):
-        return False
-    if _is_known_tinygrad_nn_type(value):
-        return True
-    if any(_is_tinygrad_tensor(child) for child in getattr(value, "__dict__", {}).values()):
-        return True
-    return any(
-        callable(child) and _is_tinygrad_module_like(child)
-        for child in getattr(value, "__dict__", {}).values()
-    )
-
-
-def _is_known_tinygrad_nn_type(value: Any) -> bool:
-    """Return whether ``value`` is an instance of a known ``tinygrad.nn`` class.
-
-    Parameters
-    ----------
-    value
-        Candidate object.
-
-    Returns
-    -------
-    bool
-        True for known tinygrad neural-network helper classes.
-    """
-
-    try:
-        import tinygrad.nn as tinygrad_nn
-    except ImportError:
-        return False
-    known_types = tuple(
-        attr for name in dir(tinygrad_nn) if isinstance((attr := getattr(tinygrad_nn, name)), type)
-    )
-    return isinstance(value, known_types)
-
-
-def _is_tinygrad_tensor(value: Any) -> bool:
-    """Return whether ``value`` is a tinygrad Tensor.
-
-    Parameters
-    ----------
-    value
-        Candidate object.
-
-    Returns
-    -------
-    bool
-        True when ``value`` is a tinygrad ``Tensor``.
-    """
-
-    try:
-        from tinygrad import Tensor
-    except ImportError:
-        return False
-    return isinstance(value, Tensor)
 
 
 def _module_stack_for_uop(
@@ -2687,7 +2612,7 @@ def _parent_perturbations_change_output(
     }
     if not graph_positions:
         return True
-    positions_by_parent: dict[str, list[int]] = {}
+    positions_by_parent: dict[str, list[int | tuple[int, ...]]] = {}
     for position, parent_label in graph_positions.items():
         positions_by_parent.setdefault(parent_label, []).append(position)
     attempted = False
@@ -2697,7 +2622,7 @@ def _parent_perturbations_change_output(
         value_positions = tuple(
             position
             for position in positions
-            if _source_matches_payload(capture.uop.src[position], parent_value)
+            if _source_matches_payload(_uop_source_at_path(capture.uop, position), parent_value)
         )
         if not value_positions:
             continue

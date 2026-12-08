@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any as _Any
 
 import torch
 
+from .._data_classes._labels import raw_to_final_layer
 from .._data_classes._lookup_kinds import _record_view
 from .._data_classes.trace import Trace
 from .._errors import AmbiguousOpLookupError
@@ -361,6 +362,8 @@ def extract(
         Positional input argument or argument container for ``model.forward``.
     layers:
         Either a list of layer lookups or a mapping of ``user_label -> layer_lookup``.
+        The string ``"all"`` returns every saved tensor from a full capture,
+        including its model output aliases.
     detach_saved_activations:
         DOCUMENTED-UNSTABLE. Defaults to ``True``: the outs are detached
         copies. ``False`` returns graph-connected outs (``grad_fn`` set
@@ -371,7 +374,8 @@ def extract(
     -------
     dict[str, torch.Tensor]
         Mapping from user labels to outs for mapping inputs, or from
-        resolved layer labels to outs for list inputs.
+        resolved layer labels to outs for list inputs. The all-sites request
+        uses pass-qualified labels for recurrent layers.
 
     Examples
     --------
@@ -380,5 +384,14 @@ def extract(
     [('head', (1, 2, 8, 8)), ('stem', (1, 4, 8, 8))]
     """
 
-    full = _extract_layers_with_trace  # the full-capture path the fast path falls back to
-    return extract_outputs(model, inputs, layers, full, detach=detach_saved_activations)
+    if isinstance(layers, str) and layers == "all":
+        capture = CaptureOptions(detach_saved_activations=detach_saved_activations)
+        trace = _capture_trace(model, inputs, capture=capture)
+        return {
+            raw_to_final_layer(trace, op._label_raw) or op.label: out
+            for op in trace
+            if isinstance(out := op.out, torch.Tensor)
+        }
+    return extract_outputs(
+        model, inputs, layers, _extract_layers_with_trace, detach=detach_saved_activations
+    )

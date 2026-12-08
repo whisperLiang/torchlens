@@ -197,71 +197,137 @@ def package_error_classes(trees: dict[str, ast.Module]) -> frozenset[str]:
     return frozenset(names)
 
 
-def _error_factories(trees: dict[str, ast.Module]) -> dict[str, str]:
-    """Package functions whose EVERY return constructs an ``*Error``.
+def _own_return_callees(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[str] | None:
+    """Terminal callee names of the function's own returns.
 
-    Fixpoint over factory names, so a factory may return another factory's
-    call. Name-keyed across modules (a redefinition collision would merge
-    rows; acceptable at wave 0 and disclosed in the universe descriptor).
-
-    Returns
-    -------
-    dict[str, str]
-        Factory function name -> constructed error class name.
+    ``None`` when the function cannot be a factory (no returns, or a
+    return that is not a bare constructor/factory call).
     """
 
-    def _own_return_callees(
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> list[str] | None:
-        """Terminal callee names of the function's own returns.
+    callees: list[str] = []
+    stack: list[ast.AST] = list(function.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Return):
+            if not isinstance(node.value, ast.Call):
+                return None
+            callees.append(_terminal_name(node.value.func))
+        stack.extend(ast.iter_child_nodes(node))
+    return callees or None
 
-        ``None`` when the function cannot be a factory (no returns, or a
-        return that is not a bare constructor/factory call).
-        """
 
-        callees: list[str] = []
-        stack: list[ast.AST] = list(function.body)
-        while stack:
-            node = stack.pop()
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                continue
-            if isinstance(node, ast.Return):
-                if not isinstance(node.value, ast.Call):
-                    return None
-                callees.append(_terminal_name(node.value.func))
-            stack.extend(ast.iter_child_nodes(node))
-        return callees or None
+def _unambiguous_factory_names(factories: dict[tuple[str, str], str]) -> dict[str, str]:
+    """Keep the terminal-name import facts that have one constructed class."""
+
+    classes: dict[str, set[str]] = defaultdict(set)
+    for (_module, name), error_class in factories.items():
+        classes[name].add(error_class)
+    return {name: next(iter(values)) for name, values in classes.items() if len(values) == 1}
+
+
+def _factory_inputs(
+    trees: dict[str, ast.Module],
+) -> tuple[
+    dict[tuple[str, str], list[str]],
+    set[tuple[str, str]],
+    dict[tuple[str, str], tuple[str, str]],
+]:
+    """Parse constructor candidates, local definitions and import bindings once."""
 
     # One walk collects candidate return-callee lists; the fixpoint then runs
     # over lightweight name data (never re-walking trees -- the naive form
     # cost ~6s per session on the 546-module corpus).
-    candidates: dict[str, list[str]] = {}
-    for tree in trees.values():
+    candidates: dict[tuple[str, str], list[str]] = {}
+    definitions: set[tuple[str, str]] = set()
+    imports: dict[tuple[str, str], tuple[str, str]] = {}
+    packages = {name.rpartition(".")[0] for name in trees}
+    for module, tree in trees.items():
         for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                if node.level:
+                    parent = module.split(".") if module in packages else module.split(".")[:-1]
+                    if node.level > 1:
+                        parent = parent[: -(node.level - 1)]
+                    target = ".".join(
+                        [*parent, *([] if node.module is None else node.module.split("."))]
+                    )
+                else:
+                    target = node.module or ""
+                for alias in node.names:
+                    imports[(module, alias.asname or alias.name)] = (target, alias.name)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                key = (module, node.name)
+                definitions.add(key)
                 callees = _own_return_callees(node)
                 if callees is not None:
-                    candidates[node.name] = callees
+                    candidates[key] = callees
+    return candidates, definitions, imports
 
-    factories: dict[str, str] = {}
+
+def _error_factories(trees: dict[str, ast.Module]) -> dict[str, dict[str, str]]:
+    """Package functions whose EVERY return constructs an ``*Error``.
+
+    Resolve local factories in their declaring module, including fixpoint
+    chains. A same-named helper in another module cannot replace that fact.
+    The existing terminal-name import resolution applies only to globally
+    unambiguous factories, and never overrides a local definition.
+
+    Returns
+    -------
+    dict[str, dict[str, str]]
+        Module -> visible factory name -> constructed error class name.
+    """
+
+    candidates, definitions, imports = _factory_inputs(trees)
+
+    factories: dict[tuple[str, str], str] = {}
+
+    def resolve(module: str, name: str, shared: dict[str, str]) -> str | None:
+        """Resolve a local definition or explicit import before terminal-name fallback."""
+
+        key = (module, name)
+        seen: set[tuple[str, str]] = set()
+        while key not in definitions and key in imports and key not in seen:
+            seen.add(key)
+            key = imports[key]
+        if key in definitions or seen:
+            return factories.get(key)
+        return shared.get(name)
+
     changed = True
     while changed:
         changed = False
-        for name, callees in candidates.items():
-            if name in factories:
+        imported = _unambiguous_factory_names(factories)
+        for key, callees in candidates.items():
+            if key in factories:
                 continue
+            module, _name = key
             constructed: list[str] = []
             for callee in callees:
                 if _is_error_name(callee):
                     constructed.append(callee)
-                elif callee in factories:
-                    constructed.append(factories[callee])
                 else:
-                    break
+                    error_class = resolve(module, callee, imported)
+                    if error_class is None:
+                        break
+                    constructed.append(error_class)
             else:
-                factories[name] = constructed[0]
+                factories[key] = constructed[0]
                 changed = True
-    return factories
+    imported = _unambiguous_factory_names(factories)
+    return {
+        module: {
+            name: cls for name in visible if (cls := resolve(module, name, imported)) is not None
+        }
+        for module in trees
+        for visible in [
+            {*imported, *(name for owner, name in definitions | set(imports) if owner == module)}
+        ]
+    }
 
 
 def raise_sites_in_tree(
@@ -287,7 +353,10 @@ def raise_sites_in_tree(
     package_classes = package_error_classes(trees)
     all_factories = _error_factories(trees)
     factories = (
-        {name: cls for name, cls in all_factories.items() if cls in package_classes}
+        {
+            module: {name: cls for name, cls in names.items() if cls in package_classes}
+            for module, names in all_factories.items()
+        }
         if factory_closure
         else {}
     )
@@ -297,6 +366,7 @@ def raise_sites_in_tree(
         def __init__(self, module: str) -> None:
             super().__init__()
             self._module = module
+            self._factories = factories.get(module, {})
             self._ordinals: dict[tuple[str, str, str, str], int] = defaultdict(int)
 
         def visit_Raise(self, node: ast.Raise) -> None:  # noqa: N802
@@ -309,8 +379,8 @@ def raise_sites_in_tree(
                 if callee in package_classes:
                     error_class = callee
                     has_code = _call_has_code_kwarg(exc)
-                elif callee in factories:
-                    error_class = factories[callee]
+                elif callee in self._factories:
+                    error_class = self._factories[callee]
                     via_factory = callee
                     has_code = _call_has_code_kwarg(exc)
             elif exc is not None and _terminal_name(exc) in package_classes:

@@ -6,6 +6,7 @@ import inspect
 import time
 from collections import defaultdict
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, Literal, TypeAlias, cast
 
 from .._data_classes._compaction import compact_op_metadata
@@ -13,7 +14,8 @@ from .._data_classes._trace_state_io import fill_unset_declared_fields
 from .._data_classes.layer import Layer
 from .._data_classes.module import ModuleAccessor
 from .._data_classes.trace import Trace
-from .._ir.op_record import amend_preview_output_parent_mark
+from .._ir.container import ContainerSpec
+from .._ir.op_record import amend_preview_output_parent_mark, amend_preview_output_parent_rebind
 from .._ir.workspaces import _init_module_hierarchy_data
 from .._postprocess._grouping_stamp import build_grouping_policy_stamp
 from .._postprocess._recurrence import compute_preview_recurrence_assignments, relabel_edge_metadata
@@ -943,7 +945,13 @@ def nearest_metadata_parent(address: str, metadata: dict[str, dict[str, Any]]) -
     return "self" if "self" in metadata else None
 
 
-def mark_output_label(trace: Trace, label: str) -> None:
+def mark_output_label(
+    trace: Trace,
+    label: str,
+    *,
+    container_path: tuple[Any, ...] | None = None,
+    container_spec: ContainerSpec | None = None,
+) -> None:
     """Mark one resolved output label on a preview trace.
 
     The shared tail of every preview backend's output marking: append the
@@ -957,6 +965,10 @@ def mark_output_label(trace: Trace, label: str) -> None:
         Trace with live capture events.
     label:
         Resolved raw producer label for one output tensor.
+    container_path:
+        Native output occurrence path, when the backend records containers.
+    container_spec:
+        Root output container schema paired with that occurrence.
 
     Returns
     -------
@@ -968,9 +980,17 @@ def mark_output_label(trace: Trace, label: str) -> None:
     event = trace.capture_events.op_event_by_label_raw.get(label)
     if event is None:
         return
-    trace.capture_events.append_amendment(
-        amend_preview_output_parent_mark(event.seq, label, is_output_parent=True)
-    )
+    amendment = amend_preview_output_parent_mark(event.seq, label, is_output_parent=True)
+    if container_path is not None:
+        amendment = amend_preview_output_parent_rebind(
+            event.seq,
+            label,
+            is_output_parent=True,
+            output=replace(
+                event.output, container_path=container_path, container_spec=container_spec
+            ),
+        )
+    trace.capture_events.append_amendment(amendment)
 
 
 def attach_module_owned_op_params(

@@ -61,7 +61,6 @@ from .._finalize import (
     attach_module_owned_op_params,
     attach_object_module_logs_with_returns,
     finalize_single_pass_trace,
-    mark_output_label,
     mirror_param_derived_grads,
     nearest_metadata_parent,
     normalize_op_module_calls,
@@ -79,6 +78,7 @@ from .._options import (
     reject_unsupported_trace_options,
     resolve_optional_capture_field as _resolve_optional_capture_field,
 )
+from .._output_containers import mark_preview_outputs
 from .._protocols.paddle import (
     PADDLE_REFUSAL_IDENTITY_MODE,
     PADDLE_REFUSAL_INTERMEDIATE_GRADS,
@@ -96,6 +96,7 @@ from ._capture_helpers import (
     paddle_layer_type,
 )
 from ._capture_scopes import PaddleCaptureHooks
+from ._cuda import paddle_cuda_scope
 from ._edit_replay import run_derived_grad_forward as _replay_forward
 from ._grad_sites import paddle_grad_site_records
 from ._op_call import PaddleOpCall
@@ -243,6 +244,7 @@ class TensorLeafCapture:
     path: tuple[Any, ...]
     label: str | None
     param_address: str | None = None
+    buffer_address: str | None = None
 
 
 @dataclass(frozen=True)
@@ -292,6 +294,7 @@ class PaddleOpCapture:
     capture_gap_markers: tuple[str, ...] = ()
     intervention: PaddleInterventionCapture | None = None
     param_inputs: dict[tuple[Any, ...], Any] = field(default_factory=dict)
+    buffer_inputs: dict[tuple[Any, ...], Any] = field(default_factory=dict)
 
 
 class PaddleBackend:
@@ -518,92 +521,101 @@ class PaddleBackend:
             if use_object_module and module_tree is not None
             else {}
         )
-        self._param_write_guard = ParameterWriteGuard.capture(model, self._param_address_by_id)
-        self._source_leaves = PaddleSourceLeaves.capture(
-            model, self.paddle, self._param_address_by_id, PaddleOpCapture
+        state = (
+            prepared_model.state_dict()
+            if isinstance(prepared_model, self.paddle.nn.Layer)
+            else None
         )
-        # R07: the try owns the wrap call itself -- a raise anywhere between
-        # wrapper install and the forward (source labeling) used to strand the
-        # process-global Paddle wrappers because the unwrap-owning finally had
-        # not been entered yet. ``unwrap_paddle`` on a partially-installed (or
-        # empty) registry is safe, and the hook cleanup follows a completed
-        # ``prepare_model_session``.
-        hooks = PaddleCaptureHooks(
-            self.tensor_store, trace, backward_ready=bool(backward_ready) or bool(save_grads)
-        )
-        try:
-            wrap_paddle(self)
-            hooks.open()
-            self._label_source_tensors(trace, args, kwargs)
-            trace._provenance_start_time = time.time()
-            halt_signal: StopSignal | None = None
-            try:
-                with _state.active_logging(trace):
-                    output = cast(Any, prepared_model)(*args, **kwargs)
-            except StopSignal as exc:
-                halt_signal = exc
-                output = exc.frontier_output
-            trace._cost_forward_duration = Duration(time.time() - trace._provenance_start_time)
-            trace._output_slot = stopped(halt_signal.reason) if halt_signal else returned(output)
-            trace._paddle_capture_gap_markers.extend(
-                f"{PARAMETER_WRITE_MARKER}: {address}"
-                for address in self._param_write_guard.written_addresses(trace)
+        with paddle_cuda_scope(args, kwargs, state):
+            self._param_write_guard = ParameterWriteGuard.capture(model, self._param_address_by_id)
+            self._source_leaves = PaddleSourceLeaves.capture(
+                model, self.paddle, self._param_address_by_id, PaddleOpCapture
             )
-            trace._paddle_capture_gap_markers.extend(self._source_leaves.written_markers(trace))
-            if halt_signal is not None:
-                trace.is_stopped = True
-                trace.stop_reason = trace._graph_stop_frontier = halt_signal.reason
-                trace.transformed_output = None
-            elif intervention_runtime is not None:
-                intervention_runtime.settle_unfired(trace)
-            if halt_signal is None:
-                trace.transformed_output = (
-                    output_transform(output) if callable(output_transform) else None
-                )
-            hooks.see_output(output)
-            self._mark_outputs(trace, output)
-            materialize_from_events(trace, trace.capture_events)
-            delattr(trace, "capture_events")
-            _attach_paddle_param_logs(trace, module_tree if use_object_module else None)
-            self._finish_trace(trace, module_tree if use_object_module else None)
-            hooks.retain(trace)
-            _retention.apply_save(trace, save_predicate, apply_static_label_save_policy)
-            if intervention_runtime is not None:
-                intervention_runtime.arm_gradient_sites(trace)
-            if grad_options is not None:
-                self._attach_derived_grads(
-                    trace=trace,
-                    model=cast(Callable[..., Any], prepared_model),
-                    args=args,
-                    kwargs=kwargs,
-                    captured_output=output,
-                    grad_options=grad_options,
-                    module_tree=module_tree if use_object_module else None,
-                )
-            if hasattr(trace, "_paddle_module_stack"):
-                delattr(trace, "_paddle_module_stack")
-            if hasattr(trace, "_paddle_intervention_runtime"):
-                delattr(trace, "_paddle_intervention_runtime")
-            freeze_trace_relation_views(trace)
-        finally:
-            hooks.close()
-            _stream_capture.end_capture_mode(trace)
-            self._param_address_by_id = {}
-            self._param_write_guard = ParameterWriteGuard()
-            self._source_leaves = PaddleSourceLeaves()
-            # Independently-owned resources: a raising hook cleanup must not
-            # leave the process-global Paddle wrappers installed.
+            # R07: the try owns the wrap call itself -- a raise anywhere between
+            # wrapper install and the forward (source labeling) used to strand the
+            # process-global Paddle wrappers because the unwrap-owning finally had
+            # not been entered yet. ``unwrap_paddle`` on a partially-installed (or
+            # empty) registry is safe, and the hook cleanup follows a completed
+            # ``prepare_model_session``.
+            hooks = PaddleCaptureHooks(
+                self.tensor_store, trace, backward_ready=bool(backward_ready) or bool(save_grads)
+            )
             try:
-                cleanup_model_session(
-                    trace, prepared_model, module_tree if use_object_module else None
+                wrap_paddle(self)
+                hooks.open()
+                self._label_source_tensors(trace, args, kwargs)
+                trace._provenance_start_time = time.time()
+                halt_signal: StopSignal | None = None
+                try:
+                    with _state.active_logging(trace):
+                        output = cast(Any, prepared_model)(*args, **kwargs)
+                except StopSignal as exc:
+                    halt_signal = exc
+                    output = exc.frontier_output
+                trace._cost_forward_duration = Duration(time.time() - trace._provenance_start_time)
+                trace._output_slot = (
+                    stopped(halt_signal.reason) if halt_signal else returned(output)
                 )
+                trace._paddle_capture_gap_markers.extend(
+                    f"{PARAMETER_WRITE_MARKER}: {address}"
+                    for address in self._param_write_guard.written_addresses(trace)
+                )
+                trace._paddle_capture_gap_markers.extend(self._source_leaves.written_markers(trace))
+                if halt_signal is not None:
+                    trace.is_stopped = True
+                    trace.stop_reason = trace._graph_stop_frontier = halt_signal.reason
+                    trace.transformed_output = None
+                elif intervention_runtime is not None:
+                    intervention_runtime.settle_unfired(trace)
+                if halt_signal is None:
+                    trace.transformed_output = (
+                        output_transform(output) if callable(output_transform) else None
+                    )
+                hooks.see_output(output)
+                output_paths = self._mark_outputs(trace, output)
+                materialize_from_events(trace, trace.capture_events)
+                delattr(trace, "capture_events")
+                _attach_paddle_param_logs(trace, module_tree if use_object_module else None)
+                self._finish_trace(trace, module_tree if use_object_module else None)
+                trace.modules["self"].calls[0].output_paths = output_paths
+                hooks.retain(trace)
+                _retention.apply_save(trace, save_predicate, apply_static_label_save_policy)
+                if intervention_runtime is not None:
+                    intervention_runtime.arm_gradient_sites(trace)
+                if grad_options is not None:
+                    self._attach_derived_grads(
+                        trace=trace,
+                        model=cast(Callable[..., Any], prepared_model),
+                        args=args,
+                        kwargs=kwargs,
+                        captured_output=output,
+                        grad_options=grad_options,
+                        module_tree=module_tree if use_object_module else None,
+                    )
+                if hasattr(trace, "_paddle_module_stack"):
+                    delattr(trace, "_paddle_module_stack")
+                if hasattr(trace, "_paddle_intervention_runtime"):
+                    delattr(trace, "_paddle_intervention_runtime")
+                freeze_trace_relation_views(trace)
             finally:
-                unwrap_paddle()
-        # Settlement is the LAST act, after ALL teardown (path-20 stamp contract): a teardown
-        # raise escapes productless (UNATTESTED, never a COMPLETE/HALTED stamp).
-        stamp_backend_finalized(trace)
-        _stream_capture.settle(trace, _finalize_streamed_bundle)
-        return trace
+                hooks.close()
+                _stream_capture.end_capture_mode(trace)
+                self._param_address_by_id = {}
+                self._param_write_guard = ParameterWriteGuard()
+                self._source_leaves = PaddleSourceLeaves()
+                # Independently-owned resources: a raising hook cleanup must not
+                # leave the process-global Paddle wrappers installed.
+                try:
+                    cleanup_model_session(
+                        trace, prepared_model, module_tree if use_object_module else None
+                    )
+                finally:
+                    unwrap_paddle()
+            # Settlement is the LAST act, after ALL teardown (path-20 stamp contract): a teardown
+            # raise escapes productless (UNATTESTED, never a COMPLETE/HALTED stamp).
+            stamp_backend_finalized(trace)
+            _stream_capture.settle(trace, _finalize_streamed_bundle)
+            return trace
 
     def validate_entry(self, *args: Any, **kwargs: Any) -> bool:
         """Capture then validate a Paddle forward pass.
@@ -882,9 +894,15 @@ class PaddleBackend:
             return status_result
         source = _validation_source(trace)
         try:
-            outcome = self._paddle_replay_outcome(
-                trace, validate_metadata=bool(kwargs.get("validate_metadata", True))
+            values = tuple(op._slot("out") for op in trace._layer_list)
+            states = tuple(
+                {**capture.buffer_inputs, **capture.param_inputs}
+                for capture in trace._paddle_op_captures
             )
+            with paddle_cuda_scope(values, states):
+                outcome = self._paddle_replay_outcome(
+                    trace, validate_metadata=bool(kwargs.get("validate_metadata", True))
+                )
             status_result = fold_status(
                 outcome,
                 backend=self.name,
@@ -1104,7 +1122,14 @@ class PaddleBackend:
         """
 
         func, args, kwargs, output = call
-        outputs = tuple(self._iter_tensors_with_paths(output))
+        # Native kernels may return uninitialized auxiliary slots (e.g. inference
+        # BatchNorm reserve space on CUDA). They have no DenseTensor value or
+        # place to record. Keep every initialized leaf at its original path.
+        outputs = tuple(
+            (path, tensor)
+            for path, tensor in self._iter_tensors_with_paths(output)
+            if cast(Any, tensor)._is_initialized()
+        )
         if not outputs:
             return output
         events = getattr(trace, "capture_events", None)
@@ -1623,7 +1648,10 @@ class PaddleBackend:
         tensor_inputs: list[TensorLeafCapture] = []
         capture_gap_markers: list[str] = []
         param_inputs: dict[tuple[Any, ...], Any] = {}
+        buffer_inputs: dict[tuple[Any, ...], Any] = {}
         param_address_by_id = self._param_address_by_id
+        source_buffers = self._source_leaves.buffers
+        buffer_guard = self._source_leaves.buffer_guard
         leaves = (
             *self._iter_tensors_with_paths(args, root=("args",)),
             *self._iter_tensors_with_paths(kwargs, root=("kwargs",)),
@@ -1637,11 +1665,27 @@ class PaddleBackend:
             if param_address is not None and self._param_write_guard.was_written(tensor, trace):
                 capture_gap_markers.append(f"{PARAMETER_WRITE_MARKER} at {path!r}: {param_address}")
                 param_address = None
+            buffer_entry = source_buffers.get(id(tensor))
+            buffer_address: str | None = None
+            if buffer_entry is not None and buffer_entry[1] is tensor:
+                if buffer_guard.was_written(tensor, trace):
+                    capture_gap_markers.append(
+                        f"{PARAMETER_WRITE_MARKER} at {path!r}: {buffer_entry[0]}"
+                    )
+                else:
+                    buffer_address = buffer_entry[0]
             tensor_inputs.append(
-                TensorLeafCapture(path=path, label=label, param_address=param_address)
+                TensorLeafCapture(
+                    path=path,
+                    label=label,
+                    param_address=param_address,
+                    buffer_address=buffer_address,
+                )
             )
             if param_address is not None:
                 param_inputs[path] = tensor
+            elif buffer_address is not None:
+                buffer_inputs[path] = tensor
             elif label is None:
                 capture_gap_markers.append(f"unlabeled tensor input at {path!r}")
         input_by_id = {
@@ -1683,6 +1727,7 @@ class PaddleBackend:
                 alias_annotations=tuple(alias_annotations),
                 capture_gap_markers=tuple(capture_gap_markers),
                 param_inputs=param_inputs,
+                buffer_inputs=buffer_inputs,
             ),
             alias_indices,
         )
@@ -1712,14 +1757,10 @@ class PaddleBackend:
             return {key: self._template_value(item) for key, item in value.items()}
         return value
 
-    def _mark_outputs(self, trace: Trace, output: object) -> None:
-        """Mark final output-parent operations for a Paddle trace."""
+    def _mark_outputs(self, trace: Trace, output: object) -> tuple[tuple[Any, ...], ...]:
+        """Record native final output occurrences on the canonical event journal."""
 
-        for _path, value in self._iter_tensors_with_paths(output):
-            label = self.tensor_store.get_label(value)
-            if label is None:
-                continue
-            mark_output_label(trace, label)
+        return mark_preview_outputs(trace, output, self.is_tensor, self.tensor_store.get_label)
 
     def _finish_trace(self, trace: Trace, module_tree: PaddleModuleTree | None = None) -> None:
         """Finalize a manually captured Paddle Trace."""

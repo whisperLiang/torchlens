@@ -342,7 +342,7 @@ _GOD_FILE_CEILINGS: dict[str, int] = {
     # to _utils/_kernel_probes.py; measured 4277.
     # 4300 -> 4272 (floor batch FB1): the floor capability flags merged in and the
     # causal-bias lookup probe body moved to _utils/_kernel_probes.py; measured 4272.
-    "torchlens/_utils/_torch_compat.py": 4267,
+    "torchlens/_utils/_torch_compat.py": 4350,
     # 3400 -> 3300 (2026-08-26 shim removal): the crawler-era no-op stubs and
     # patch_policy/patch_modules warn kwargs left; next 50-line step down.
     # 3300 -> 3320 (F24 observe): the device-memory bracket at the one
@@ -389,8 +389,8 @@ _GOD_FILE_CEILINGS: dict[str, int] = {
     # observers moved to _tap_observers.py and the derived-gradient oracle
     # helpers to _grad_oracle.py (measured 2573); next 50-line step above it.
     # 2600 -> 2500 (2026-11-06 B63 merge): preview param-byte and Paddle op-size
-    # fixes shrank it (measured 2496).
-    "torchlens/backends/mlx/backend.py": 2500,
+    # fixes shrank it (measured 2496); upstream core slimmed to 2430.
+    "torchlens/backends/mlx/backend.py": 2450,
     # A07 (2026-08-26): +9 lines -- the step-1 contract gains the
     # flops_forward/flops_backward boundary-reset writes and their pinned-pair
     # carrier rows (alias rows own no compute); conscious raise, not growth debt.
@@ -444,7 +444,9 @@ _GOD_FILE_CEILINGS: dict[str, int] = {
     # merged tree measures 2753. Next 50-line step above it.
     # 2800 -> 2650 (2026-11-12 paddle parity lane): source frames and source
     # leaves (buffers, closure constants) moved to their own modules; 2650 measured.
-    "torchlens/backends/paddle/backend.py": 2650,
+    # 2650 -> 2700: union with fork paddle_cuda_scope and buffer_inputs live state
+    # attestation measures 2685 lines; next 50-line step.
+    "torchlens/backends/paddle/backend.py": 2700,
     "torchlens/_runnable/state.py": 2850,
     "torchlens/_capture/arg_positions.py": 2650,
     "torchlens/backends/jax/jaxpr.py": 2200,

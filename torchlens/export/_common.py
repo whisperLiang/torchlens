@@ -6,6 +6,7 @@ per-family modules never import each other or the package facade.
 
 from __future__ import annotations
 
+import math
 import sys
 from typing import Any
 
@@ -204,12 +205,18 @@ def _scalarize_cell(value: Any) -> Any:
         Primitive value or string representation.
     """
 
-    if value is None or isinstance(value, str | int | float | bool):
+    if value is None or type(value) in (str, int, bool):
         return value
+    if isinstance(value, float):
+        return None if math.isnan(value) else float(value)
     try:
         import numpy as np
         import pandas as pd
 
+        if isinstance(value, np.generic):
+            native = value.item()
+            if type(native) in (str, int, float, bool):
+                return _scalarize_cell(native)
         missing = pd.isna(value)
         if isinstance(missing, bool | np.bool_) and bool(missing):
             return None

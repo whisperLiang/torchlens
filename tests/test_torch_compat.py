@@ -163,6 +163,19 @@ def test_capability_attrs_cover_all_has_flags() -> None:
     assert not duplicates, f"duplicated capability inventory rows: {duplicates}"
 
 
+def test_missing_batched_collective_wait_is_visible(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Optional list-valued completion degrades separately from scalar completion."""
+
+    monkeypatch.setattr(tc, "_FUNCOL_WAIT_INTERPOSITION_PROBED", True)
+    monkeypatch.setattr(tc, "HAS_FUNCOL_WAIT_INTERPOSITION", True)
+    monkeypatch.setattr(tc, "_FUNCOL_WAIT_REDISPATCH", (object(), lambda: None))
+    monkeypatch.setattr(torch.ops._c10d_functional, "wait_tensors", None, raising=False)
+    with pytest.warns(UserWarning, match="HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION"):
+        assert tc.get_funcol_wait_redispatch(batched=True) is None
+    assert tc.HAS_FUNCOL_WAIT_INTERPOSITION is True
+    assert tc.HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION is False
+
+
 def test_untyped_storage_wrapper_cache_probe_matches_runtime() -> None:
     """Storage weak-key safety capability follows live wrapper identity behavior."""
 
@@ -547,11 +560,13 @@ def test_torch_capability_snapshot_contract() -> None:
         # retaining their lazy-probe lifecycle.
         "HAS_FUNCOL_GROUP_RESOLUTION": tc.HAS_FUNCOL_GROUP_RESOLUTION,
         "HAS_FUNCOL_WAIT_INTERPOSITION": tc.HAS_FUNCOL_WAIT_INTERPOSITION,
+        "HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION": tc.HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION,
         # fix/private-probe-routing: the remaining L8/C2 funcol private touches
         # (module object for the arm-time wraps, ACT class for inner-tensor
         # unwrapping) resolve through compat. Distributed availability is
         # build-dependent, so mirror the live post-snapshot capability.
         "HAS_FUNCOL_MODULE": tc.HAS_FUNCOL_MODULE,
+        "HAS_FLEX_GEMM": tc.HAS_FLEX_GEMM,
         "HAS_ASYNC_COLLECTIVE_TENSOR": tc.HAS_ASYNC_COLLECTIVE_TENSOR,
         # L9 backward-residual private touches, compat-routed. The autograd
         # engine callback handle exists across the whole supported range --

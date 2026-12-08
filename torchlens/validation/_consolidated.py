@@ -38,20 +38,27 @@ if TYPE_CHECKING:
 
 
 def _rss_high_water_bytes() -> int | None:
-    """Return the process RSS high-water mark in bytes, or ``None`` off-POSIX.
+    """Return the native process RSS high-water mark in bytes when available.
 
     Returns
     -------
     int | None
         ``ru_maxrss`` scaled to bytes (kilobytes on Linux, bytes on macOS),
-        or ``None`` when the ``resource`` module is unavailable.
+        Windows peak working set, or ``None`` when measurement is unavailable.
     """
 
+    import sys as _sys
+
+    if _sys.platform == "win32":
+        try:
+            import psutil
+        except ImportError:
+            return None
+        return int(psutil.Process().memory_info().peak_wset)
     try:
         import resource
     except ImportError:
         return None
-    import sys as _sys
 
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return int(peak) if _sys.platform == "darwin" else int(peak) * 1024

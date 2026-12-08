@@ -9,6 +9,31 @@ both. Readers' definitions live in the [glossary](../../reference/glossary.md).
 
 ## Experimental name lists
 
+### Split Runtime
+
+`torchlens.split.flops` exports `compute_forward_flops`, `compute_backward_flops`,
+`register_op_rule`, `rule_revision` and `ZERO_FLOPS_OPS` from the upstream cost authority.
+
+The fork retains `tl.prepare`, `tl.BoundarySchema`, `tl.SplitFeatures`,
+`tl.SplitGraphIR`, `tl.SplitModelProfile`, `tl.SplitRequest`,
+`tl.SplitVerificationStatus`, `tl.ReplayBoundary` and `tl.SplitRuntime`.
+They resolve lazily from `tl.split`. The canonical preparation surface is
+`tl.split.prepare_graph` / `tl.split.prepare`; partition selection stays external.
+`SplitGraph.compute_dag`, `SplitGraph.graph_profile`, `SplitGraph.analyze`,
+`SplitGraph.materialize`, `ComputeDAG.to_partition`, `SplitRuntime.replay`,
+`SplitRuntime.repartition` and `SplitRuntime.plan_state_migration` retain their
+native DAG and live-state contracts. `GraphPartition(prefix_node_ids=...)` is
+the partition description. Definitions and field contracts live in the
+[glossary](../../reference/glossary.md) and
+[native runtime reference](../../reference/split_native_runtime.md).
+
+`SplitRuntime.plan_optimizer_state_migration`, `SplitRuntime.export_optimizer_state`, and
+`SplitRuntime.restore_optimizer_state` are the native optimizer migration entry points.
+`tl.split` exports `OptimizerStateAdapter`, `OptimizerStateMigration`, `OptimizerStateMigrationPlan`,
+`OptimizerStateSnapshot`, `OptimizerStateTensor`, and `OptimizerStateMigrationResult`.
+`tl.split.optimizers` also exposes `OptimizerState`, `OptimizerFactory`,
+`register_optimizer_adapter`, and `get_optimizer_adapter`.
+
 ### ATen profile INDEX
 
 The ATen execution profile is recorded by the public switch `CaptureOptions(aten_ops=True)`

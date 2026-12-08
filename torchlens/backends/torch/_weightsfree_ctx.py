@@ -1,4 +1,4 @@
-"""The capture-owned factory-device slot.
+"""The capture-owned factory-device slot and native device-mode delegation.
 
 TorchLens owns the meta factory device during an ADMITTED weights-free
 capture; no torch ``DeviceContext`` mode is ever on the stack during the
@@ -23,10 +23,14 @@ Every spelling is DOCUMENTED-UNSTABLE.
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from types import FrameType
+from typing import Any
 
 import torch
+
+from ..._utils._torch_compat import get_device_context_type
 
 __all__ = ["active_factory_device", "factory_device_scope"]
 
@@ -76,3 +80,31 @@ def factory_device_scope(device: torch.device) -> Iterator[None]:
         yield
     finally:
         _SLOT.stack.pop()
+
+
+def _is_native_device_redispatch(frame: FrameType, wrapper: Callable[..., Any]) -> bool:
+    """Recognize the native DeviceContext forwarding an already wrapped Tensor operator.
+
+    The native operator asks the mode to call its Tensor method before dispatching.
+    When the mode forwards that method straight back to TorchLens, the enclosing
+    operator wrapper owns the same call. Other modes and Python operations have
+    different intervening frames and continue to be captured normally. A second
+    native mode can forward the same call during the first mode's delegation.
+    """
+
+    outer = frame.f_back
+    if outer is None or outer.f_code is not wrapper.__code__:
+        return False
+    mode_type = get_device_context_type()
+    hook = getattr(mode_type, "__torch_function__", None)
+    if frame.f_code is not getattr(hook, "__code__", None):
+        return False
+    delegation = frame.f_locals
+    if type(delegation.get("self")) is not mode_type or delegation.get("func") is not wrapper:
+        return False
+    enclosing = outer.f_locals
+    return enclosing.get("device_redispatch") is True or (
+        enclosing["native_tensor_method"] is True
+        and enclosing["is_unlogged_func"] is False
+        and str(enclosing["func_name"]).startswith("__")
+    )

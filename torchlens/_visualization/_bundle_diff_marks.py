@@ -129,7 +129,7 @@ def _site_label(layer: Any) -> str:
     return str(layer.layer_label)
 
 
-def _node_label(layer: Any, delta: float) -> str:
+def _node_label(layer: Any, delta: float | None) -> str:
     """Return a compact display label for a layer node.
 
     Parameters
@@ -137,7 +137,7 @@ def _node_label(layer: Any, delta: float) -> str:
     layer:
         Layer-like object.
     delta:
-        Metric value for the paired node.
+        Metric value for the node, if measured.
 
     Returns
     -------
@@ -156,11 +156,11 @@ def _node_label(layer: Any, delta: float) -> str:
         parts.append(module_line)
     if shape_line:
         parts.append(shape_line)
-    parts.append(f"delta={delta:.3g}")
+    parts.append("delta=n/a" if delta is None else f"delta={delta:.3g}")
     return "\n".join(parts)
 
 
-def _node_title(member_name: str, layer: Any, delta: float) -> str:
+def _node_title(member_name: str, layer: Any, metric_name: str, delta: float | None) -> str:
     """Return an accessible title/tooltip for a layer node.
 
     Parameters
@@ -169,8 +169,10 @@ def _node_title(member_name: str, layer: Any, delta: float) -> str:
         Bundle member name.
     layer:
         Layer-like object.
+    metric_name:
+        Name of the displayed metric.
     delta:
-        Metric value.
+        Metric value for the node, if measured.
 
     Returns
     -------
@@ -180,7 +182,8 @@ def _node_title(member_name: str, layer: Any, delta: float) -> str:
 
     label = _site_label(layer)
     func_name = str(getattr(layer, "func_name", "op"))
-    return f"{member_name} {label}; operation {func_name}; L2 delta {delta:.6g}"
+    value = "n/a" if delta is None else f"{delta:.6g}"
+    return f"{member_name} {label}; operation {func_name}; {metric_name} delta {value}"
 
 
 def _node_border_color(layer: Any, unmatched_layer_ids: set[int]) -> str:

@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from ._capture_records import MLXOpCapture, _is_mlx_array, _ReplaySlot
+from .containers import rebuild_mlx_module
 
 
 def _saved_payload(trace: Any, ops_by_label: dict[str, Any], label_raw: str) -> Any:
@@ -213,4 +214,6 @@ def _reconstruct_call(
         )
         for key, value in capture.kwargs.items()
     }
+    if capture.module_ref is not None and args and type(args[0]) is dict:
+        args = (rebuild_mlx_module(capture.module_ref, args[0]), *args[1:])
     return args, kwargs

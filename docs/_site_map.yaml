@@ -47,9 +47,6 @@ pages:
   - path: _perf_numbers.md
     section: internal
     note: included fragment; replaced by generated benchmark tables
-  - path: _perf_numbers_provisional.md
-    section: internal
-    note: included fragment; replaced by generated benchmark tables
   - path: _watch_perf_numbers.md
     section: internal
     note: included fragment; replaced by generated benchmark tables
@@ -779,3 +776,31 @@ pages:
   - path: visibility.md
     section: concepts
     publish: true
+  - path: migration/split_3_x.md
+    section: reference
+    publish: true
+    note: Split migration to upstream 3.x
+  - path: reference/split_memory.md
+    section: reference
+    publish: true
+    note: native Split Runtime reference
+  - path: reference/split_native_runtime.md
+    section: reference
+    publish: true
+    note: native Split Runtime reference
+  - path: reference/split_runtime_acceptance.md
+    section: reference
+    publish: true
+    note: native Split Runtime reference
+  - path: reference/split_runtime_repairs.md
+    section: reference
+    publish: true
+    note: native Split Runtime reference
+  - path: reference/split_state_bindings.md
+    section: reference
+    publish: true
+    note: native Split Runtime reference
+  - path: reference/split_state_migration.md
+    section: reference
+    publish: true
+    note: Split Runtime optimizer state migration

@@ -12,7 +12,7 @@ observe unwrapped internals, and that scope is documented rather than hidden.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .._validation_shared import ops_by_label as _ops_by_label
@@ -26,6 +26,41 @@ from ._capture_records import (
     build_capture_template as build_capture_template,
 )
 from ._replay_args import _declared_parents_consistent, _reconstruct_call, _saved_payload
+
+
+def _replay_call(
+    capture: MLXOpCapture,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    *,
+    check_state: bool = False,
+) -> tuple[Any, ...]:
+    """Evaluate a native call under its recorded keys and restore ambient RNG."""
+
+    import mlx.core as mx
+
+    from ._call_state import mlx_rng_scope, mlx_state_writes
+    from .containers import rebuild_mlx_module
+
+    if capture.module_ref is not None and args:
+        args = (rebuild_mlx_module(capture.module_ref, dict(args[0])), *args[1:])
+    with mlx_rng_scope(capture.rng_state):
+        output = _iter_output_arrays(capture.func(*args, **kwargs))
+        writes = () if capture.module_ref is None else mlx_state_writes(capture.module_ref, args[0])
+        mx.eval(*output, *(value for _path, value in writes))
+    if check_state and (
+        tuple(path for path, _value in writes)
+        != tuple(path for path, _value in capture.state_writes)
+        or any(
+            not _payloads_close(actual, expected)
+            for (_path, actual), (_expected_path, expected) in zip(
+                writes, capture.state_writes, strict=True
+            )
+        )
+    ):
+        raise ValueError("MLX native module state writes disagree with the captured witness.")
+    return output
+
 
 PERTURBATION_PROVED = "proved"
 PERTURBATION_NO_PERTURBABLE_INPUT = "no_perturbable_input"
@@ -210,8 +245,6 @@ def _perturbation_evidence(
         argument was a constant parent.
     """
 
-    import mlx.core as mx
-
     target = _perturbation_target(capture, constant_labels)
     if target is None:
         return PERTURBATION_NO_PERTURBABLE_INPUT, False
@@ -221,8 +254,7 @@ def _perturbation_evidence(
             perturbed_args, perturbed_kwargs = _substituted_call(
                 capture, arg_position, kwarg_key, candidate
             )
-            perturbed = _iter_output_arrays(capture.func(*perturbed_args, **perturbed_kwargs))
-            mx.eval(*perturbed)
+            perturbed = _replay_call(capture, perturbed_args, perturbed_kwargs)
         except Exception:
             continue
         if len(perturbed) != len(baseline):
@@ -411,16 +443,7 @@ def _perturb_capture(
 ) -> MLXOpCapture:
     """The capture re-bound to its reconstructed call material for perturbation."""
 
-    return MLXOpCapture(
-        labels_raw=capture.labels_raw,
-        op_name=capture.op_name,
-        func=capture.func,
-        args=replay_args,
-        kwargs=replay_kwargs,
-        output=capture.output,
-        arg_leaf_labels=capture.arg_leaf_labels,
-        kwarg_leaf_labels=capture.kwarg_leaf_labels,
-    )
+    return replace(capture, args=replay_args, kwargs=replay_kwargs)
 
 
 def _replay_one(
@@ -452,8 +475,7 @@ def _replay_one(
             "declared parents differ from the recorded argument leaves",
         )
     replay_args, replay_kwargs = _reconstruct_call(trace, ops_by_label, capture)
-    replayed = _iter_output_arrays(capture.func(*replay_args, **replay_kwargs))
-    mx.eval(*replayed)
+    replayed = _replay_call(capture, replay_args, replay_kwargs, check_state=True)
     if len(replayed) != len(capture.labels_raw) or not replayed:
         return _decision(
             _DecisionSite(label, name),

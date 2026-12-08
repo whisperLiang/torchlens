@@ -10,7 +10,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "torchlens"
-version = "3.0.3"
+version = "3.0.3+split.2"
 description = "Inspect, visualize and intervene on any operation in any neural network"
 readme = "README.md"
 license = "Apache-2.0"

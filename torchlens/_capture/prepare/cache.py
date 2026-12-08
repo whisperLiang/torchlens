@@ -382,13 +382,13 @@ def _load_authenticated_capture_cache(cache_path: Path, secret: bytes) -> Any:
     return None
 
 
-def _dump_capture_cache_payload(trace: Trace, file: Any, mac: Any) -> None:
+def _dump_capture_cache_payload(trace: object, file: Any, mac: Any) -> None:
     """Stream ``trace``'s pickle into ``file`` through the HMAC, storages made loadable.
 
     Parameters
     ----------
     trace
-        The trace to store.
+        The local capture or boundary payload to store.
     file
         Open binary file positioned after the entry header.
     mac
@@ -401,7 +401,7 @@ def _dump_capture_cache_payload(trace: Trace, file: Any, mac: Any) -> None:
         pickler.dump(trace)
 
 
-def _store_authenticated_capture_cache(trace: Trace, cache_path: Path, secret: bytes) -> bool:
+def _store_authenticated_capture_cache(trace: object, cache_path: Path, secret: bytes) -> bool:
     """Commit a self-authenticating cache entry in ONE atomic step.
 
     The record is ``magic + hex HMAC tag + newline + pickled payload``. The
@@ -415,7 +415,7 @@ def _store_authenticated_capture_cache(trace: Trace, cache_path: Path, secret: b
     Parameters
     ----------
     trace
-        Trace to cache.
+        Local capture or boundary payload to cache.
     cache_path
         Destination entry path.
     secret

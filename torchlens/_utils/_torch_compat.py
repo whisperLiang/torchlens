@@ -44,7 +44,7 @@ import inspect
 import sys
 import types
 import warnings
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, MutableMapping
 from importlib.machinery import PathFinder
 from typing import Any, cast
 
@@ -94,7 +94,9 @@ __all__ = [
     "HAS_FAKE_TENSOR_MODE",
     "HAS_FUNCOL_GROUP_RESOLUTION",
     "HAS_FUNCOL_WAIT_INTERPOSITION",
+    "HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION",
     "HAS_FUNCOL_MODULE",
+    "HAS_FLEX_GEMM",
     "HAS_ASYNC_COLLECTIVE_TENSOR",
     "HAS_CHECKPOINT_HOOK_CLASS",
     "HAS_CHECKPOINT_INTERNAL_HOOK_CLASS",
@@ -1324,9 +1326,11 @@ HAS_FUNCOL_GROUP_RESOLUTION: bool = False
 _FUNCOL_GROUP_RESOLVERS: tuple[Callable[..., Any], Callable[..., Any]] | None = None
 _FUNCOL_GROUP_RESOLUTION_PROBED: bool = False
 HAS_FUNCOL_WAIT_INTERPOSITION: bool = False
+HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION: bool = False
 _FUNCOL_WAIT_INTERPOSITION_PROBED: bool = False
 _FUNCOL_WAIT_REDISPATCH: tuple[Any, Callable[[], Any]] | None = None
 HAS_FUNCOL_MODULE: bool = False
+HAS_FLEX_GEMM: bool = False
 _FUNCOL_MODULE_OBJ: Any | None = None
 _FUNCOL_MODULE_PROBED: bool = False
 HAS_ASYNC_COLLECTIVE_TENSOR: bool = False
@@ -1426,7 +1430,9 @@ _CAPABILITY_ATTRS: tuple[str, ...] = (
     "HAS_DTENSOR_SHARD_GEOMETRY",
     "HAS_FUNCOL_GROUP_RESOLUTION",
     "HAS_FUNCOL_WAIT_INTERPOSITION",
+    "HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION",
     "HAS_FUNCOL_MODULE",
+    "HAS_FLEX_GEMM",
     "HAS_ASYNC_COLLECTIVE_TENSOR",
     "HAS_CHECKPOINT_HOOK_CLASS",
     "HAS_CHECKPOINT_INTERNAL_HOOK_CLASS",
@@ -1833,8 +1839,10 @@ def get_torch_capability_snapshot() -> TorchCapabilitySnapshot:
     # torch.distributed like the DTensor/device-mesh forces above; the
     # checkpoint/engine pair is a cheap always-shipped getattr chain.
     get_funcol_module()
+    get_flex_gemm_support(force_probe=True)
     get_async_collective_tensor_type(force_probe=True)
     probe_funcol_wait_interposition()
+    get_funcol_wait_redispatch(batched=True)
     get_checkpoint_hook_class()
     get_checkpoint_internal_hook_class()
     get_autograd_engine_queue_callback()
@@ -2452,6 +2460,10 @@ def get_funcol_group_resolvers(
         resolve_group = _import_module_attr_or_none(
             "torch.distributed._functional_collectives", "_resolve_group"
         )
+        if not callable(resolve_group):
+            resolve_group = _import_module_attr_or_none(
+                "torch.distributed._functional_collectives", "_resolve_group_name"
+            )
         resolve_name = _import_module_attr_or_none(
             "torch.distributed.distributed_c10d", "_resolve_process_group"
         )
@@ -2530,8 +2542,13 @@ def probe_funcol_wait_interposition() -> bool:
     return HAS_FUNCOL_WAIT_INTERPOSITION
 
 
-def get_funcol_wait_redispatch() -> tuple[Any, Callable[[], Any]] | None:
+def get_funcol_wait_redispatch(*, batched: bool = False) -> tuple[Any, Callable[[], Any]] | None:
     """Return the wait-interposition redispatch surfaces, or ``None``.
+
+    Parameters
+    ----------
+    batched
+        Request the optional list-valued ``wait_tensors`` overload.
 
     Returns
     -------
@@ -2544,9 +2561,75 @@ def get_funcol_wait_redispatch() -> tuple[Any, Callable[[], Any]] | None:
         capability absent (the flag flip and its disclosure happen there).
     """
 
+    global HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION
+
     if not probe_funcol_wait_interposition():
+        HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION = False
         return None
+    if batched:
+        try:
+            wait_op = torch.ops._c10d_functional.wait_tensors.default
+        except (AttributeError, RuntimeError):
+            mark_torch_capability_missing(
+                "HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION",
+                "list-valued functional-collective waits remain unobserved; scalar waits retain their capability",
+            )
+            return None
+        if _FUNCOL_WAIT_REDISPATCH is None:
+            return None
+        HAS_FUNCOL_BATCHED_WAIT_INTERPOSITION = True
+        return wait_op, _FUNCOL_WAIT_REDISPATCH[1]
     return _FUNCOL_WAIT_REDISPATCH
+
+
+def get_flex_gemm_support(
+    *,
+    force_probe: bool = False,
+) -> tuple[types.ModuleType, type[Any], MutableMapping[Any, Any], Callable[..., Any] | None] | None:
+    """Resolve the native FlexGEMM identity surfaces without importing a compiler on capture.
+
+    Parameters
+    ----------
+    force_probe
+        Import the optional frontend for diagnostics. Capture only inspects
+        already loaded modules and retries after imports or reloads.
+
+    Returns
+    -------
+    tuple | None
+        Module, callable class, mutable alias table and optional scaled-mm
+        frontend. An incomplete native surface flips ``HAS_FLEX_GEMM`` and
+        reports its degradation through the capability snapshot.
+    """
+
+    global HAS_FLEX_GEMM
+
+    name = "torch._higher_order_ops.flex_gemm"
+    module = sys.modules.get(name)
+    if module is None and force_probe:
+        try:
+            module = importlib.import_module(name)
+        except (ImportError, AttributeError, RuntimeError, OSError):
+            module = None
+    if module is None and not force_probe:
+        return None
+    cls = getattr(module, "FlexGemm", None)
+    aliases = getattr(module, "FLEX_GEMM_OP_ALIASES", None)
+    if (
+        module is None
+        or not isinstance(cls, type)
+        or not callable(vars(cls).get("__call__"))
+        or not isinstance(aliases, MutableMapping)
+    ):
+        mark_torch_capability_missing(
+            "HAS_FLEX_GEMM", "FlexGEMM callable identity normalization is unavailable"
+        )
+        return None
+    HAS_FLEX_GEMM = True
+    frontend = getattr(module, "flex_gemm", None)
+    if not callable(frontend) or not callable(getattr(module, "flex_gemm_scaled_mm", None)):
+        frontend = None
+    return module, cls, aliases, frontend
 
 
 def get_funcol_module() -> Any | None:

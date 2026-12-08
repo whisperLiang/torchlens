@@ -24,6 +24,7 @@ from ..._ir.semantics import BackendSemantics, CapturePolicy
 from ...recording._halt import StopSignal
 from ...recording._types import CaptureSpec
 from ._callback_attrs import _attrs_to_public_dict, _attrs_to_raw_dict, _normalize_op_type
+from ._native_call_replay import _TF_REPLAY_PAUSED
 from ._retention import WeakProducerIndex, release_live_tensors, retention_policy
 from ._tensor_probe import (
     _bool_value,
@@ -161,6 +162,9 @@ class TFOpCapture:
     inputs: tuple[TFInputCapture, ...]
     output_tensor: Any
     payload_declined: bool = False
+    _output_count: int = 1
+    _call_id: int = 0
+    _output_device: str | None = None
 
 
 @dataclass(frozen=True)
@@ -275,6 +279,7 @@ class TFEagerCaptureSession:
         # nothing (R17 parity with the sibling previews).
         self.save_predicate_match_count = 0
         self._source_label_by_ref: dict[object, str] = {}
+        self._last_released_inputs: tuple[int, tuple[TFInputCapture, ...]] | None = None
 
     def run(self) -> TFCaptureResult:
         """Run one real eager forward under TensorFlow op callbacks.
@@ -359,7 +364,7 @@ class TFEagerCaptureSession:
             Callback graph object. Eager callbacks pass ``None``.
         """
 
-        if graph is not None:
+        if graph is not None or _TF_REPLAY_PAUSED.get():
             return
         op_type_text = _normalize_op_type(op_type)
         self.op_type_counts[op_type_text] += 1
@@ -370,7 +375,10 @@ class TFEagerCaptureSession:
         output_tensors = tuple(output for output in outputs if _is_tf_tensor(output, self.tf))
         if not output_tensors:
             return
-        labels = self.events.reserve_label_block(op_type_text.lower(), len(output_tensors))
+        output_count = len(output_tensors)
+        labels = self.events.reserve_label_block(op_type_text.lower(), output_count)
+        call_id = labels[0].raw_index
+        raw_attrs = _attrs_to_raw_dict(attrs)
         recorded: list[tuple[str, RecordContext, Any]] = []
         for output_index, (label, output) in enumerate(zip(labels, output_tensors, strict=True)):
             record_context = self._record_context(
@@ -391,6 +399,8 @@ class TFEagerCaptureSession:
                 op_name=op_name,
                 attrs=attrs,
                 output_index=output_index,
+                output_count=output_count,
+                call_id=call_id,
                 tensor_ref=tensor_ref,
                 label=label,
                 parents=parents,
@@ -404,14 +414,18 @@ class TFEagerCaptureSession:
                 TFOpCapture(
                     label_raw=label.label_raw,
                     op_type=op_type_text,
-                    attrs=_attrs_to_raw_dict(attrs),
+                    attrs=raw_attrs,
                     output_index=output_index,
                     inputs=input_captures,
                     output_tensor=output,
                     payload_declined=not save_payload,
+                    _output_count=output_count,
+                    _call_id=call_id,
+                    _output_device=str(output.device) if getattr(output, "device", None) else None,
                 )
             )
             recorded.append((label.label_raw, record_context, output))
+        self._last_released_inputs = None
         if self.output_hook is not None:
             self.output_hook(recorded)
 
@@ -427,7 +441,16 @@ class TFEagerCaptureSession:
         if ref_key is not None:
             self.producer_by_ref[ref_key] = op_capture.label_raw
         keep_live = retention_policy(self)(op_capture)
-        self.op_captures.append(op_capture if keep_live else release_live_tensors(op_capture))
+        if keep_live:
+            self.op_captures.append(op_capture)
+        else:
+            last = self._last_released_inputs
+            if last is not None and last[0] == id(op_capture.inputs):
+                released = release_live_tensors(op_capture, inputs=last[1])
+            else:
+                released = release_live_tensors(op_capture)
+                self._last_released_inputs = (id(op_capture.inputs), released.inputs)
+            self.op_captures.append(released)
         if op_capture.op_type in _INIT_OP_TYPES:
             self.init_op_labels.append(op_capture.label_raw)
 
@@ -438,6 +461,8 @@ class TFEagerCaptureSession:
         op_name: str | None,
         attrs: tuple[Any, ...] | dict[str, Any],
         output_index: int,
+        output_count: int,
+        call_id: int,
         tensor_ref: TensorRef,
         label: Any,
         parents: tuple[ParentEdge, ...],
@@ -502,7 +527,7 @@ class TFEagerCaptureSession:
                 func=None,
                 func_name=op_type_text,
                 func_qualname=op_type_text,
-                func_call_id=label.raw_index,
+                func_call_id=call_id,
                 code_context=self.code_context_fn(),
                 func_duration=None,
                 flops_forward=None,
@@ -527,8 +552,8 @@ class TFEagerCaptureSession:
                 activation_transform=None,
                 detach_saved_activations=False,
                 visualizer_path=None,
-                multi_output_index=output_index if output_index else None,
-                in_multi_output=output_index > 0,
+                multi_output_index=output_index if output_count > 1 else None,
+                in_multi_output=output_count > 1,
                 container_path=(),
                 container_spec=None,
                 child_versions=(),

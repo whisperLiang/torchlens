@@ -129,6 +129,7 @@ class TFIntermediateSignature:
     op_name: str
     parent_labels: tuple[str, ...]
     module_stack: tuple[str, ...]
+    _output_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -360,10 +361,11 @@ def _records_for_intermediate_tf_grads(
     replay_groups: dict[TFIntermediateSignature, list[TFIntermediateCandidate]] = defaultdict(list)
     for (capture, module_stack), grad in zip(candidates, replay_grads, strict=True):
         signature = TFIntermediateSignature(
-            func_call_id=_capture_raw_index(capture.label_raw),
+            func_call_id=capture._call_id or _capture_raw_index(capture.label_raw),
             op_name=capture.op_type,
             parent_labels=_capture_parent_labels(capture),
             module_stack=strip_root_frames(module_stack),
+            _output_index=capture.output_index,
         )
         replay_groups[signature].append(
             TFIntermediateCandidate(
@@ -469,6 +471,7 @@ def _tf_trace_intermediate_signatures(
                 )
             ),
             module_stack=strip_root_frames(getattr(op, "modules", ())),
+            _output_index=int(getattr(op, "multi_output_index", None) or 0),
         )
         groups[signature].append(op)
     return groups
