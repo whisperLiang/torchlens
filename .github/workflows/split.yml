@@ -1,0 +1,180 @@
+name: Split CI
+
+# Standalone workflow isolated from upstream workflows to keep merges conflict-free.
+# Runs on pushes to main, pull requests targeting main, and manual dispatches:
+#   1. Reuses upstream ./.github/workflows/pr.yml (lint, mypy, smoke, repo checks, packaging)
+#      on push/dispatch (PRs already trigger pr.yml directly).
+#   2. Runs the full non-slow/non-rare tests/split/ suite on pinned PyTorch.
+#   3. Runs backend-specific split suites in isolated runners for JAX, TensorFlow, Paddle, and Tinygrad.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.head_ref || github.ref }}-split"
+  cancel-in-progress: true
+
+jobs:
+  upstream-pr-gates:
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pr.yml
+
+  split-torch:
+    name: Split runtime (PyTorch + core)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          cache-dependency-glob: "pyproject.toml"
+
+      - name: Install Graphviz
+        run: |
+          bash scripts/ensure_ci_graphviz.sh
+          echo 'graph { a -- b }' | neato -Tsvg > /dev/null
+
+      - name: Install TorchLens and pinned PyTorch
+        run: |
+          # --index-strategy unsafe-best-match matches .github/workflows/pr.yml for +cpu wheels.
+          uv pip install --system \
+            --index-url https://download.pytorch.org/whl/cpu \
+            --extra-index-url https://pypi.org/simple \
+            --index-strategy unsafe-best-match \
+            -e ".[dev,test,tabular]" \
+            "torch==2.13.0+cpu" \
+            "torchvision==0.28.0+cpu"
+          uv pip check
+
+      - name: Run non-slow split tests
+        env:
+          OMP_NUM_THREADS: "1"
+        run: pytest tests/split/ -m "not slow and not rare" -n 4 --tb=short -q
+
+  split-backends:
+    name: Split backend (${{ matrix.backend }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: jax
+            install: '"jax[cpu]==0.10.2" equinox flax'
+            import_check: "import jax, jax.numpy, equinox, flax"
+            extra_env: "XLA_PYTHON_CLIENT_PREALLOCATE=false"
+            tests: >-
+              tests/split/test_split_jax_matmul.py
+              tests/split/test_split_jax_output_contract.py
+              tests/split/test_split_native_backends_replay.py
+              tests/split/test_split_native_training.py
+              tests/split/test_split_optional_backends.py
+              tests/split/test_split_backend_capabilities.py
+              tests/split/test_split_backend_optimizations.py
+          - backend: tf
+            install: '"tensorflow-cpu==2.21.0"'
+            import_check: "import tensorflow, keras"
+            extra_env: ""
+            tests: >-
+              tests/split/test_split_tf_native_contract.py
+              tests/split/test_split_tf_optimizer_adapter.py
+              tests/split/test_split_tf_optimizer_migration.py
+              tests/split/test_split_tf_optimizer_refusals.py
+              tests/split/test_split_tf_optimizer_trajectory.py
+              tests/split/test_split_tf_ownership.py
+              tests/split/test_split_tf_residual.py
+              tests/split/test_split_tf_shape_literals.py
+              tests/split/test_split_tf_training.py
+              tests/split/test_split_native_backends_replay.py
+              tests/split/test_split_native_training.py
+              tests/split/test_split_optional_backends.py
+              tests/split/test_split_backend_capabilities.py
+              tests/split/test_split_backend_optimizations.py
+          - backend: paddle
+            install: '"paddlepaddle==3.3.1"'
+            import_check: "import paddle"
+            extra_env: ""
+            tests: >-
+              tests/split/test_split_paddle_cuda_context.py
+              tests/split/test_split_paddle_replay.py
+              tests/split/test_split_paddle_state_bindings.py
+              tests/split/test_split_native_backends_replay.py
+              tests/split/test_split_native_training.py
+              tests/split/test_split_optional_backends.py
+              tests/split/test_split_backend_capabilities.py
+              tests/split/test_split_backend_optimizations.py
+          - backend: tinygrad
+            install: '"tinygrad==0.13.0"'
+            import_check: "import tinygrad"
+            extra_env: "DEV=CPU"
+            tests: >-
+              tests/split/test_split_tinygrad_functions.py
+              tests/split/test_split_tinygrad_shape_binding.py
+              tests/split/test_split_tinygrad_state.py
+              tests/split/test_split_native_backends_replay.py
+              tests/split/test_split_native_training.py
+              tests/split/test_split_optional_backends.py
+              tests/split/test_split_backend_capabilities.py
+              tests/split/test_split_backend_optimizations.py
+              tests/test_tinygrad_uop_graph.py
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          cache-dependency-glob: "pyproject.toml"
+
+      - name: Install Graphviz
+        run: |
+          bash scripts/ensure_ci_graphviz.sh
+          echo 'graph { a -- b }' | neato -Tsvg > /dev/null
+
+      - name: Install TorchLens and pinned ${{ matrix.backend }} framework
+        run: |
+          # --index-strategy unsafe-best-match matches .github/workflows/pr.yml for +cpu wheels.
+          uv pip install --system \
+            --index-url https://download.pytorch.org/whl/cpu \
+            --extra-index-url https://pypi.org/simple \
+            --index-strategy unsafe-best-match \
+            -e ".[dev,test,tabular]" \
+            "torch==2.13.0+cpu" \
+            "torchvision==0.28.0+cpu"
+          uv pip install --system ${{ matrix.install }}
+
+      - name: Verify ${{ matrix.backend }} runtime import
+        env:
+          IMPORT_CHECK: ${{ matrix.import_check }}
+        run: python -c "$IMPORT_CHECK"
+
+      - name: Run ${{ matrix.backend }} split tests
+        env:
+          BACKEND_ENV: ${{ matrix.extra_env }}
+          OMP_NUM_THREADS: "2"
+          TEST_PATHS: ${{ matrix.tests }}
+        run: |
+          if [ -n "$BACKEND_ENV" ]; then
+            export "${BACKEND_ENV?}"
+          fi
+          read -ra paths <<< "$TEST_PATHS"
+          pytest "${paths[@]}" -m "not slow and not rare" --tb=short -q
