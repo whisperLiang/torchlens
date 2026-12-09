@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 from dag_helpers import close_call_ids, smallest_transfer_partitions
 
-from torchlens.split import prepare_graph
-from torchlens.split._tf_capture import batch_stable_keras_add
+from torchlens.split import _tf_capture, prepare_graph
+from torchlens.split._tf_capture import batch_stable_keras_add, resolve_keras_tf_numpy_module
 
 
 @pytest.mark.tf_backend
@@ -20,7 +20,8 @@ def test_singleton_spatial_residual_replays_and_restores_keras() -> None:
     """
 
     tf = pytest.importorskip("tensorflow")
-    from keras.src.backend.tensorflow import numpy as keras_numpy
+    keras_numpy = resolve_keras_tf_numpy_module()
+    assert keras_numpy is not None
 
     inputs = tf.keras.Input(shape=(1, 1, 4))
     residual = tf.keras.layers.Add()([inputs, inputs * 2])
@@ -51,7 +52,8 @@ def test_keras_add_scope_delegates_other_operands_and_restores_on_error(
     """
 
     tf = pytest.importorskip("tensorflow")
-    from keras.src.backend.tensorflow import numpy as keras_numpy
+    keras_numpy = resolve_keras_tf_numpy_module()
+    assert keras_numpy is not None
 
     original = keras_numpy.add
     calls: list[tuple[Any, Any]] = []
@@ -125,3 +127,28 @@ def test_keras_subclass_probe_preserves_generated_layer_names(
         for batch in (1, 2, 3):
             x = tf.reshape(tf.range(batch * 3, dtype=tf.float32), (batch, 3)) / 10
             tf.debugging.assert_near(runtime.replay(x), model(x))
+
+
+def test_resolve_keras_tf_numpy_module_supports_keras_3_15_and_3_16(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolve both Keras 3.16+ ``ops.numpy`` and Keras 3.15 ``numpy`` module layouts."""
+
+    import sys
+    from types import SimpleNamespace
+
+    fake_315 = SimpleNamespace(add=lambda x, y: x + y)
+    fake_316 = SimpleNamespace(add=lambda x, y: x + y)
+
+    def fake_import(name: str) -> Any:
+        if name in sys.modules:
+            return sys.modules[name]
+        raise ImportError(name)
+
+    monkeypatch.delitem(sys.modules, "keras.src.backend.tensorflow.ops.numpy", raising=False)
+    monkeypatch.setitem(sys.modules, "keras.src.backend.tensorflow.numpy", fake_315)
+    monkeypatch.setattr(_tf_capture, "import_module", fake_import)
+    assert resolve_keras_tf_numpy_module() is fake_315
+
+    monkeypatch.setitem(sys.modules, "keras.src.backend.tensorflow.ops.numpy", fake_316)
+    assert resolve_keras_tf_numpy_module() is fake_316

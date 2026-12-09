@@ -183,6 +183,7 @@ def _scratch_session(model: Any, module_tree: Any, backend: MLXBackend) -> Trace
         frozenset(module_tree.param_address_by_id) if module_tree is not None else frozenset()
     )
     session._mlx_external_arrays = external_array_ids(model, backend.is_tensor)
+    session._mlx_observed_state_arrays = {}
     session._mlx_unwrapped_intermediates = 0
     session._mlx_op_captures = []
     return session

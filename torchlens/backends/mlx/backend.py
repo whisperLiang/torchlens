@@ -1842,7 +1842,7 @@ class MLXBackend:
             if (
                 self.tensor_store.get_label(leaf) is not None
                 or id(leaf) in param_ids
-                or trace._mlx_observed_state_arrays.get(id(leaf)) is leaf
+                or getattr(trace, "_mlx_observed_state_arrays", {}).get(id(leaf)) is leaf
             ):
                 continue
             if id(leaf) not in external:

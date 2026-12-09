@@ -622,3 +622,17 @@ def test_jax_defers_jit_past_first_call_per_shape() -> None:
     expected = model(x)
     np.testing.assert_allclose(np.asarray(out1), np.asarray(expected), atol=1e-5, rtol=1e-5)
     np.testing.assert_allclose(np.asarray(out2), np.asarray(expected), atol=1e-5, rtol=1e-5)
+
+
+def test_mlx_scratch_session_initializes_observed_state_arrays() -> None:
+    """MLX record scratch sessions must initialize the observed-state cache dict."""
+
+    from types import SimpleNamespace
+    from typing import cast
+
+    from torchlens.backends.mlx._record import _scratch_session
+    from torchlens.backends.mlx.backend import MLXBackend
+
+    stub_backend = cast(MLXBackend, SimpleNamespace(is_tensor=lambda _: False))
+    session = _scratch_session(lambda x: x, None, stub_backend)
+    assert session._mlx_observed_state_arrays == {}

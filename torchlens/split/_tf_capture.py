@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import wraps
+from importlib import import_module
 from typing import Any
 
 
@@ -43,6 +44,22 @@ def preserve_probe_layer_names(model: Any, clone: Any) -> None:
     restore(model, clone)
 
 
+def resolve_keras_tf_numpy_module() -> Any | None:
+    """Return Keras' TensorFlow ``numpy`` backend module across 3.15/3.16+, or ``None``."""
+
+    for module_name in (
+        "keras.src.backend.tensorflow.ops.numpy",
+        "keras.src.backend.tensorflow.numpy",
+    ):
+        try:
+            module = import_module(module_name)
+        except ImportError:
+            continue
+        if callable(getattr(module, "add", None)):
+            return module
+    return None
+
+
 @contextmanager
 def batch_stable_keras_add() -> Iterator[None]:
     """Keep dense residual and trailing-bias additions batch independent.
@@ -54,20 +71,19 @@ def batch_stable_keras_add() -> Iterator[None]:
 
     Notes
     -----
-    Keras optimizes a tensor shaped ``(1, 1, 1, C)`` to a bias vector. For a
-    residual addition that tensor is actually a batch-bearing activation: the
-    canonical B=1 graph would capture Squeeze/BiasAdd, which is inexecutable at
-    B=2. Equal-shaped, same-dtype dense tensors require neither broadcasting nor
-    dtype promotion, so ``tf.add`` expresses their exact operation at every B.
-    A trailing-axis bias follows the same rule even when its B=1 shape happens
-    to equal the activation shape. Other operands still use Keras' original
-    dtype/sparse/broadcast rules.
-    The original function is restored on both success and failure; ordinary
-    TensorFlow captures and user model calls outside this scope are unchanged.
+    Keras optimizes ``(1, 1, 1, C)`` tensors to a bias vector, turning B=1 residual
+    adds into Squeeze/BiasAdd that fail at B=2. Equal-shaped, same-dtype dense
+    tensors skip broadcasting and promotion so ``tf.add`` keeps the topology
+    identical at every B; trailing-axis biases and other operands keep original
+    Keras behavior, and the original function is restored on exit.
     """
 
+    keras_numpy = resolve_keras_tf_numpy_module()
+    if keras_numpy is None:
+        yield
+        return
+
     import tensorflow as tf
-    from keras.src.backend.tensorflow import numpy as keras_numpy
 
     original = keras_numpy.add
 

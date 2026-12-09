@@ -1319,7 +1319,7 @@ torchlens/split/_effects.py::_partition_diagnostic	105
 torchlens/split/_jax_capture.py::_patched_matmul	90
 torchlens/split/_microbatch.py::train_torch_microbatches	114
 torchlens/split/_mlx_training.py::MlxTrainingEngine.backward_prefix	68
-torchlens/split/_tf_capture.py::batch_stable_keras_add	69
+torchlens/split/_tf_capture.py::batch_stable_keras_add	68
 torchlens/split/_torch_compact.py::compact_torch_graph	117
 torchlens/split/_torch_rng_replay.py::route_stochastic_call	70
 torchlens/split/adapters/mlx.py::MlxGeneratedPrefix.__call__	79

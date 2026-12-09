@@ -3574,7 +3574,7 @@ docs-md	docs/maintainers/where.md	176
 docs-md	docs/maintainers/where.md	1767
 docs-md	docs/maintainers/where.md	177
 docs-md	docs/maintainers/where.md	178
-docs-md	docs/maintainers/where.md	17815
+docs-md	docs/maintainers/where.md	17831
 docs-md	docs/maintainers/where.md	179
 docs-md	docs/maintainers/where.md	18
 docs-md	docs/maintainers/where.md	180
@@ -4171,7 +4171,7 @@ docs-md	docs/maintainers/where.md	768
 docs-md	docs/maintainers/where.md	77
 docs-md	docs/maintainers/where.md	771
 docs-md	docs/maintainers/where.md	772
-docs-md	docs/maintainers/where.md	772641
+docs-md	docs/maintainers/where.md	772658
 docs-md	docs/maintainers/where.md	773
 docs-md	docs/maintainers/where.md	774
 docs-md	docs/maintainers/where.md	776
@@ -4237,7 +4237,7 @@ docs-md	docs/maintainers/where.md	91
 docs-md	docs/maintainers/where.md	910
 docs-md	docs/maintainers/where.md	92
 docs-md	docs/maintainers/where.md	922
-docs-md	docs/maintainers/where.md	9228
+docs-md	docs/maintainers/where.md	9229
 docs-md	docs/maintainers/where.md	923
 docs-md	docs/maintainers/where.md	9247
 docs-md	docs/maintainers/where.md	925
@@ -8144,6 +8144,8 @@ package-docstrings	torchlens/report/_profile.py	12
 package-docstrings	torchlens/report/_summary_report.py	186
 package-docstrings	torchlens/report/_trace_summary.py	61
 package-docstrings	torchlens/report/_trace_summary.py	69
+package-docstrings	torchlens/split/_tf_capture.py	3.15
+package-docstrings	torchlens/split/_tf_capture.py	3.16
 package-docstrings	torchlens/split/adapters/tinygrad.py	0.13
 package-docstrings	torchlens/split/boundary_layout.py	24,
 package-docstrings	torchlens/split/boundary_layout.py	32
@@ -8751,6 +8753,8 @@ test-docstrings	tests/split/test_split_tf_optimizer_trajectory.py	10
 test-docstrings	tests/split/test_split_tf_optimizer_trajectory.py	128
 test-docstrings	tests/split/test_split_tf_optimizer_trajectory.py	25
 test-docstrings	tests/split/test_split_tf_optimizer_trajectory.py	64
+test-docstrings	tests/split/test_split_tf_residual.py	3.15
+test-docstrings	tests/split/test_split_tf_residual.py	3.16
 test-docstrings	tests/split/test_split_tf_training.py	50
 test-docstrings	tests/split/test_split_tf_training.py	64
 test-docstrings	tests/stress/axes/dtypes_cpu.py	64
@@ -10810,6 +10814,8 @@ test-names	tests/split/test_split_real_models.py	26_
 test-names	tests/split/test_split_real_models_tf.py	16_
 test-names	tests/split/test_split_task_coverage.py	18_
 test-names	tests/split/test_split_tf_optimizer_trajectory.py	64_50_
+test-names	tests/split/test_split_tf_residual.py	3_15_
+test-names	tests/split/test_split_tf_residual.py	3_16
 test-names	tests/split/test_split_torch_optimizer_migration.py	16_
 test-names	tests/test_agent_bench.py	42_
 test-names	tests/test_attrib_methods_captum_ledger.py	121_
